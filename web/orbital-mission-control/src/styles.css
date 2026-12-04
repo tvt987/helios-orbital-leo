@@ -34,7 +34,6 @@ body,
   color: var(--text-primary);
   font-family: var(--font-display);
   -webkit-font-smoothing: antialiased;
-  overflow-x: hidden;
 }
 
 body {
@@ -60,6 +59,11 @@ body {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.app-shell > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* Balanced 2-Tier Mission Header */
@@ -303,6 +307,11 @@ body {
   align-items: start;
 }
 
+.stage-grid > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .panel {
   background: var(--panel);
   border: 1px solid var(--hairline);
@@ -528,6 +537,7 @@ body {
 
 .range-input {
   width: 100%;
+  margin-top: auto;
   accent-color: var(--ice);
   cursor: pointer;
 }
@@ -907,10 +917,10 @@ body {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .stage-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .analytics-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .viewport-canvas-wrap {
     height: 460px;
@@ -931,13 +941,13 @@ body {
     grid-column: span 2;
   }
   .tab-bar {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .viewport-canvas-wrap {
     height: 330px;
   }
   .bplane-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .bplane-audit-grid {
     display: grid;
@@ -948,6 +958,6 @@ body {
   .control-grid-3,
   .metric-grid,
   .metric-grid-3 {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
