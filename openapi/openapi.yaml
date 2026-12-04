@@ -1,11 +1,12 @@
 openapi: 3.1.0
 info:
   title: Helios Orbital LEO Astrodynamics Engine API
-  version: 1.0.0
+  version: 2.0.0
   description: >
     Deterministic Walker-Delta LEO satellite constellation solver, Optical Inter-Satellite Laser Link (ISL)
     Dijkstra shortest-path router vs subsea optical fiber baseline, Foster-1992 2D B-plane Kessler debris
-    conjunction assessment, Hohmann/Tsiolkovsky avoidance burn calculator, and NORAD TLE / CCSDS CDM export.
+    conjunction assessment, Hohmann/Tsiolkovsky avoidance burn calculator, Harris-Priester geomagnetic solar
+    storm drag decay & FCC 5-year de-orbit / 50-year Kessler cascade simulator, and NORAD TLE / CCSDS CDM export.
   contact:
     name: Truong Van Tinh
     url: https://github.com/tvt987/helios-orbital-leo
@@ -209,6 +210,27 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/TLEEntry"
+  /api/v1/environment/solar-drag:
+    post:
+      summary: Simulate Harris-Priester geomagnetic solar storm drag decay, FCC 5-year de-orbit rule & 50-year Kessler cascade
+      operationId: computeSolarDragAndKessler
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SolarDragRequest"
+      responses:
+        "200":
+          description: Thermospheric density, King-Hele decay, station-keeping Delta-V, FCC 5-yr audit, and 50-yr Kessler trajectory
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SolarDragKesslerResult"
+        "400":
+          description: Invalid space weather or shell parameter
+        "422":
+          description: Request schema validation error
 components:
   schemas:
     GroundStation:
@@ -490,3 +512,122 @@ components:
           type: string
         line2:
           type: string
+    SolarDragRequest:
+      type: object
+      properties:
+        altitude_km:
+          type: number
+          default: 550.0
+          minimum: 200.0
+          maximum: 2000.0
+        f107_sfu:
+          type: number
+          default: 145.0
+          minimum: 70.0
+          maximum: 300.0
+        kp_index:
+          type: number
+          default: 3.0
+          minimum: 0.0
+          maximum: 9.0
+        ballistic_coeff_kg_m2:
+          type: number
+          default: 45.0
+          minimum: 10.0
+          maximum: 500.0
+        wet_mass_kg:
+          type: number
+          default: 260.0
+        isp_s:
+          type: number
+          default: 230.0
+        initial_debris_count:
+          type: integer
+          default: 2400
+          minimum: 100
+          maximum: 25000
+        active_satellites:
+          type: integer
+          default: 72
+          minimum: 12
+          maximum: 10000
+        post_mission_disposal_rate:
+          type: number
+          default: 0.90
+          minimum: 0.0
+          maximum: 1.0
+        launch_cadence_per_year:
+          type: integer
+          default: 120
+          minimum: 0
+          maximum: 2000
+    KesslerYearPoint:
+      type: object
+      properties:
+        year:
+          type: integer
+        debris_active_policy:
+          type: number
+        debris_mitigated_fcc:
+          type: number
+        cumulative_collisions_active:
+          type: number
+        cumulative_collisions_mitigated:
+          type: number
+    SolarDragKesslerResult:
+      type: object
+      properties:
+        altitude_km:
+          type: number
+        f107_sfu:
+          type: number
+        kp_index:
+          type: number
+        noaa_storm_scale:
+          type: string
+          enum: [G0_QUIET, G1_MINOR, G2_MODERATE, G3_STRONG, G4_SEVERE, G5_EXTREME]
+        exospheric_temp_k:
+          type: number
+        thermospheric_density_kg_m3:
+          type: number
+        effective_scale_height_km:
+          type: number
+        drag_acceleration_m_s2:
+          type: number
+        altitude_decay_m_per_day:
+          type: number
+        altitude_decay_km_per_month:
+          type: number
+        station_keeping_dv_m_s_month:
+          type: number
+        station_keeping_dv_m_s_year:
+          type: number
+        annual_sk_propellant_kg:
+          type: number
+        natural_deorbit_lifetime_yr:
+          type: number
+        deorbit_lifetime_capped:
+          type: boolean
+        fcc_5yr_compliant:
+          type: boolean
+        active_deorbit_dv_m_s:
+          type: number
+        active_deorbit_propellant_kg:
+          type: number
+        debris_year_50_active:
+          type: number
+        debris_year_50_mitigated:
+          type: number
+        cumulative_breakups_50yr_active:
+          type: number
+        cumulative_breakups_50yr_mitigated:
+          type: number
+        kessler_growth_ratio:
+          type: number
+        kessler_regime:
+          type: string
+          enum: [SELF_CLEANING, ELEVATED_GROWTH, SUPERCRITICAL_CASCADE]
+        trajectory:
+          type: array
+          items:
+            $ref: "#/components/schemas/KesslerYearPoint"

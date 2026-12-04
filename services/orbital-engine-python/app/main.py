@@ -22,15 +22,18 @@ from app.astrodynamics import (
     generate_walker_delta_constellation,
     route_isl_vs_fiber,
     routing_to_dict,
+    simulate_solar_drag_and_kessler,
+    solar_drag_to_dict,
 )
 
 app = FastAPI(
     title="Helios Orbital LEO Astrodynamics Engine",
-    version="1.0.0",
+    version="2.0.0",
     description=(
         "Deterministic Walker-Delta LEO satellite constellation solver, "
         "Optical Inter-Satellite Laser Link (ISL) Dijkstra router, "
-        "and Kessler debris Foster 2D / Hohmann avoidance burn engine."
+        "Kessler debris Foster 2D / Hohmann avoidance burn engine, and "
+        "Harris-Priester geomagnetic solar storm drag / FCC 5-year de-orbit & Kessler cascade simulator."
     ),
 )
 
@@ -71,12 +74,25 @@ class ConjunctionAvoidanceRequest(BaseModel):
     tca_iso: str = Field("2026-12-04T06:42:18.400Z")
 
 
+class SolarDragRequest(BaseModel):
+    altitude_km: float = Field(550.0, ge=200.0, le=2000.0)
+    f107_sfu: float = Field(145.0, ge=70.0, le=300.0, description="Solar 10.7 cm radio flux (sfu)")
+    kp_index: float = Field(3.0, ge=0.0, le=9.0, description="Planetary geomagnetic Kp index (0-9)")
+    ballistic_coeff_kg_m2: float = Field(45.0, ge=10.0, le=500.0, description="Spacecraft ballistic coefficient m/(Cd*A)")
+    wet_mass_kg: float = Field(260.0, gt=1.0, le=10000.0)
+    isp_s: float = Field(230.0, gt=10.0, le=5000.0)
+    initial_debris_count: int = Field(2400, ge=100, le=25000)
+    active_satellites: int = Field(72, ge=12, le=10000)
+    post_mission_disposal_rate: float = Field(0.90, ge=0.0, le=1.0)
+    launch_cadence_per_year: int = Field(120, ge=0, le=2000)
+
+
 @app.get("/health")
 def health_check() -> Dict[str, Any]:
     return {
         "status": "NOMINAL",
         "service": "helios-orbital-engine",
-        "version": "1.0.0",
+        "version": "2.0.0",
         "constants": {
             "gm_earth_km3_s2": GM_EARTH,
             "r_earth_km": R_EARTH,
@@ -188,5 +204,25 @@ def get_tle_ephemeris(
             "count": len(tle_entries),
             "catalog": tle_entries,
         }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/environment/solar-drag")
+def compute_solar_drag_and_kessler(payload: SolarDragRequest) -> Dict[str, Any]:
+    try:
+        result = simulate_solar_drag_and_kessler(
+            altitude_km=payload.altitude_km,
+            f107_sfu=payload.f107_sfu,
+            kp_index=payload.kp_index,
+            ballistic_coeff_kg_m2=payload.ballistic_coeff_kg_m2,
+            wet_mass_kg=payload.wet_mass_kg,
+            isp_s=payload.isp_s,
+            initial_debris_count=payload.initial_debris_count,
+            active_satellites=payload.active_satellites,
+            post_mission_disposal_rate=payload.post_mission_disposal_rate,
+            launch_cadence_per_year=payload.launch_cadence_per_year,
+        )
+        return solar_drag_to_dict(result)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

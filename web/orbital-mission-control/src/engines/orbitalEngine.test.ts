@@ -1,13 +1,20 @@
 import { describe, expect, it } from "vitest";
 import {
   C_VACUUM_KM_S,
+  FCC_DEORBIT_MAX_YEARS,
   G0_M_S2,
   GM_EARTH,
   R_EARTH,
   STATION_LIST,
   assessConjunctionAndAvoidance,
+  buildMissionRiskDossier,
+  classifyNoaaStorm,
+  computeActiveDeorbitBurn,
+  computeExosphericTempK,
   computeFoster2DPc,
   computeKeplerianMetrics,
+  computeNaturalDeorbitLifetimeYr,
+  computeThermosphericDensity,
   computeTleChecksum,
   eciToLatLon,
   euclideanDistance,
@@ -17,6 +24,7 @@ import {
   hasUnobstructedLos,
   latLonToEci,
   routeIslVsFiber,
+  simulateSolarDragAndKessler,
 } from "./orbitalEngine";
 
 describe("Helios Orbital LEO Astrodynamics Twin", () => {
@@ -276,5 +284,171 @@ describe("Helios Orbital LEO Astrodynamics Twin", () => {
     const mmPre = Number(tlePre.line2.slice(52, 63));
     const mmPost = Number(tlePost.line2.slice(52, 63));
     expect(mmPost).toBeLessThan(mmPre);
+  });
+
+  // --- v2.0 Geomagnetic Solar Storm Drag, FCC 5-Year Rule & Kessler Cascade Tests ---
+
+  it("computes Jacchia exospheric temperature and NOAA G0-G5 storm scale accurately", () => {
+    const tQuiet = computeExosphericTempK(75, 1);
+    const tNom = computeExosphericTempK(145, 3);
+    const tG5 = computeExosphericTempK(290, 9);
+    expect(tQuiet).toBeGreaterThan(600);
+    expect(tNom).toBeCloseTo(933.402566, 4);
+    expect(tG5).toBeGreaterThan(1750);
+    expect(classifyNoaaStorm(0)).toBe("G0_QUIET");
+    expect(classifyNoaaStorm(5)).toBe("G1_MINOR");
+    expect(classifyNoaaStorm(6)).toBe("G2_MODERATE");
+    expect(classifyNoaaStorm(7)).toBe("G3_STRONG");
+    expect(classifyNoaaStorm(8)).toBe("G4_SEVERE");
+    expect(classifyNoaaStorm(9)).toBe("G5_EXTREME");
+  });
+
+  it("verifies thermospheric density monotonicity in altitude, F10.7 flux, and Kp storm surge", () => {
+    const d400 = computeThermosphericDensity(400, 145, 3).densityKgM3;
+    const d550 = computeThermosphericDensity(550, 145, 3).densityKgM3;
+    const d800 = computeThermosphericDensity(800, 145, 3).densityKgM3;
+    expect(d400).toBeGreaterThan(d550);
+    expect(d550).toBeGreaterThan(d800);
+
+    const dQuiet = computeThermosphericDensity(550, 75, 1).densityKgM3;
+    const dStorm = computeThermosphericDensity(550, 290, 9).densityKgM3;
+    expect(dStorm).toBeGreaterThan(d550 * 10);
+    expect(d550).toBeGreaterThan(dQuiet * 2);
+  });
+
+  it("matches exact Python 3.12 backend numerical parity for solar drag & Kessler simulation", () => {
+    const res = simulateSolarDragAndKessler({
+      altitudeKm: 550,
+      f107Sfu: 145,
+      kpIndex: 3,
+      ballisticCoeffKgM2: 45,
+      wetMassKg: 260,
+      ispS: 230,
+      initialDebrisCount: 2400,
+      activeSatellites: 72,
+      postMissionDisposalRate: 0.9,
+      launchCadencePerYear: 120,
+    });
+    expect(res.exosphericTempK).toBeCloseTo(933.402566, 4);
+    expect(res.thermosphericDensityKgM3).toBeCloseTo(3.516035e-13, 17);
+    expect(res.altitudeDecayKmPerMonth).toBeCloseTo(1.0792, 3);
+    expect(res.stationKeepingDvMSYear).toBeCloseTo(7.1, 2);
+    expect(res.naturalDeorbitLifetimeYr).toBeCloseTo(4.807, 2);
+    expect(res.fcc5yrCompliant).toBe(true);
+    expect(res.activeDeorbitDvMS).toBeCloseTo(99.08, 1);
+    expect(res.debrisYear50Active).toBeCloseTo(485.6, 0);
+    expect(res.debrisYear50Mitigated).toBeCloseTo(191.4, 0);
+    expect(res.kesslerRegime).toBe("SELF_CLEANING");
+  });
+
+  it("scales King-Hele altitude decay and station-keeping Delta-V inversely with ballistic coefficient", () => {
+    const b45 = simulateSolarDragAndKessler({ altitudeKm: 550, ballisticCoeffKgM2: 45 });
+    const b90 = simulateSolarDragAndKessler({ altitudeKm: 550, ballisticCoeffKgM2: 90 });
+    expect(b45.altitudeDecayKmPerMonth).toBeCloseTo(2.0 * b90.altitudeDecayKmPerMonth, 8);
+    expect(b45.stationKeepingDvMSYear).toBeCloseTo(2.0 * b90.stationKeepingDvMSYear, 8);
+  });
+
+  it("captures G5 extreme geomagnetic storm drag surge (>10x decay & >80 m/s/yr SK Delta-V)", () => {
+    const nominal = simulateSolarDragAndKessler({ altitudeKm: 550, f107Sfu: 145, kpIndex: 3 });
+    const g5 = simulateSolarDragAndKessler({ altitudeKm: 550, f107Sfu: 290, kpIndex: 9 });
+    expect(g5.noaaStormScale).toBe("G5_EXTREME");
+    expect(g5.altitudeDecayKmPerMonth).toBeGreaterThan(nominal.altitudeDecayKmPerMonth * 10);
+    expect(g5.stationKeepingDvMSYear).toBeGreaterThan(80);
+    expect(g5.naturalDeorbitLifetimeYr).toBeLessThan(1.0);
+  });
+
+  it("enforces FCC 5-year post-mission de-orbit rule across solar min, nominal, and upper LEO shells", () => {
+    const low = simulateSolarDragAndKessler({ altitudeKm: 450, f107Sfu: 145, kpIndex: 3 });
+    const min550 = simulateSolarDragAndKessler({ altitudeKm: 550, f107Sfu: 75, kpIndex: 1 });
+    const high800 = simulateSolarDragAndKessler({ altitudeKm: 800, f107Sfu: 145, kpIndex: 3 });
+    expect(low.fcc5yrCompliant).toBe(true);
+    expect(low.naturalDeorbitLifetimeYr).toBeLessThanOrEqual(FCC_DEORBIT_MAX_YEARS);
+    expect(min550.fcc5yrCompliant).toBe(false);
+    expect(min550.naturalDeorbitLifetimeYr).toBeGreaterThan(FCC_DEORBIT_MAX_YEARS);
+    expect(high800.fcc5yrCompliant).toBe(false);
+    expect(high800.naturalDeorbitLifetimeYr).toBeGreaterThan(50);
+  });
+
+  it("computes retrograde active de-orbit perigee-lowering burn and Tsiolkovsky propellant", () => {
+    const d200 = computeActiveDeorbitBurn(200, 260, 230);
+    const d550 = computeActiveDeorbitBurn(550, 260, 230);
+    const d850 = computeActiveDeorbitBurn(850, 260, 230);
+    expect(d200.dvMS).toBe(0);
+    expect(d200.propellantKg).toBe(0);
+    expect(d550.dvMS).toBeGreaterThan(95);
+    expect(d550.dvMS).toBeLessThan(105);
+    expect(d850.dvMS).toBeGreaterThan(d550.dvMS);
+    const expectedProp = 260 * (1 - Math.exp(-d550.dvMS / (230 * G0_M_S2)));
+    expect(d550.propellantKg).toBeCloseTo(expectedProp, 9);
+  });
+
+  it("shows Krypton Hall thruster dramatically slashes annual station-keeping propellant mass", () => {
+    const chem = simulateSolarDragAndKessler({ altitudeKm: 500, f107Sfu: 210, kpIndex: 7, ispS: 230 });
+    const hall = simulateSolarDragAndKessler({ altitudeKm: 500, f107Sfu: 210, kpIndex: 7, ispS: 1600 });
+    expect(chem.stationKeepingDvMSYear).toBeCloseTo(hall.stationKeepingDvMSYear, 8);
+    expect(hall.annualSkPropellantKg).toBeLessThan(chem.annualSkPropellantKg / 5);
+  });
+
+  it("transitions 50-year Kessler trajectory from SELF_CLEANING to ELEVATED_GROWTH to SUPERCRITICAL_CASCADE", () => {
+    const clean = simulateSolarDragAndKessler({ altitudeKm: 550, f107Sfu: 145, kpIndex: 3, postMissionDisposalRate: 0.9 });
+    const elev = simulateSolarDragAndKessler({ altitudeKm: 700, f107Sfu: 145, kpIndex: 3, postMissionDisposalRate: 0.9 });
+    const casc = simulateSolarDragAndKessler({
+      altitudeKm: 850,
+      f107Sfu: 110,
+      kpIndex: 2,
+      postMissionDisposalRate: 0.6,
+      launchCadencePerYear: 240,
+    });
+    expect(clean.trajectory).toHaveLength(51);
+    expect(clean.kesslerRegime).toBe("SELF_CLEANING");
+    expect(elev.kesslerRegime).toBe("ELEVATED_GROWTH");
+    expect(casc.kesslerRegime).toBe("SUPERCRITICAL_CASCADE");
+    expect(casc.debrisYear50Active).toBeGreaterThan(casc.initialDebrisCount * 5);
+  });
+
+  it("ensures FCC 99% PMD mitigated curve never exceeds active policy debris count across all 50 years", () => {
+    const res = simulateSolarDragAndKessler({
+      altitudeKm: 800,
+      f107Sfu: 120,
+      kpIndex: 2,
+      postMissionDisposalRate: 0.65,
+      launchCadencePerYear: 200,
+    });
+    expect(res.debrisYear50Mitigated).toBeLessThan(res.debrisYear50Active);
+    expect(res.cumulativeBreakups50yrMitigated).toBeLessThan(res.cumulativeBreakups50yrActive);
+    for (const pt of res.trajectory) {
+      expect(pt.debrisMitigatedFcc).toBeLessThanOrEqual(pt.debrisActivePolicy);
+    }
+  });
+
+  it("handles natural deorbit RK2 integrator edge conditions and rejects invalid solar drag parameters", () => {
+    const reentry = computeNaturalDeorbitLifetimeYr(120, 145, 3, 45);
+    expect(reentry.lifetimeYr).toBe(0);
+    expect(reentry.capped).toBe(false);
+
+    const capped = computeNaturalDeorbitLifetimeYr(1400, 75, 1, 120, 100);
+    expect(capped.lifetimeYr).toBeCloseTo(100, 6);
+    expect(capped.capped).toBe(true);
+
+    expect(() => simulateSolarDragAndKessler({ f107Sfu: 400 })).toThrow();
+    expect(() => simulateSolarDragAndKessler({ kpIndex: 11 })).toThrow();
+    expect(() => simulateSolarDragAndKessler({ postMissionDisposalRate: 1.2 })).toThrow();
+    expect(() => simulateSolarDragAndKessler({ ballisticCoeffKgM2: 5 })).toThrow();
+  });
+
+  it("assembles complete HELIOS-DOSSIER-2.0 Mission Risk Dossier with 6 decade checkpoints", () => {
+    const c = generateWalkerDeltaConstellation({ altitudeKm: 550, totalSats: 72, numPlanes: 6 });
+    const r = routeIslVsFiber("NYC", "TYO", { altitudeKm: 550, totalSats: 72, numPlanes: 6 });
+    const a = assessConjunctionAndAvoidance({ altitudeKm: 550 });
+    const s = simulateSolarDragAndKessler({ altitudeKm: 550, activeSatellites: 72 });
+    const dossier = buildMissionRiskDossier(c, r, a, true, s);
+
+    expect(dossier.SCHEMA_VERSION).toBe("HELIOS-DOSSIER-2.0");
+    expect(dossier.SHELL_SUMMARY.ALTITUDE_KM).toBe(550);
+    expect(dossier.OPTICAL_ROUTING_AUDIT.CORRIDOR).toBe("NYC->TYO");
+    expect(dossier.CONJUNCTION_AUDIT.BURN_EXECUTED).toBe(true);
+    expect(dossier.SPACE_WEATHER_AND_FCC_AUDIT.FCC_5YR_COMPLIANT).toBe(true);
+    expect(dossier.KESSLER_50YR_PROJECTION.DECADE_CHECKPOINTS).toHaveLength(6);
+    expect(dossier.KESSLER_50YR_PROJECTION.DECADE_CHECKPOINTS[5].year).toBe(50);
   });
 });

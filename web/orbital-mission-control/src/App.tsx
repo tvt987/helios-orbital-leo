@@ -3,15 +3,19 @@ import {
   DEBRIS_CATALOG,
   STATION_LIST,
   assessConjunctionAndAvoidance,
+  buildMissionRiskDossier,
   generateWalkerDeltaConstellation,
   routeIslVsFiber,
+  simulateSolarDragAndKessler,
 } from "./engines/orbitalEngine";
 import { CameraMode, OrbitalScene3D } from "./components/OrbitalScene3D";
 import { LatencyComparisonChart } from "./components/LatencyComparisonChart";
 import { BPlaneConjunctionPlot } from "./components/BPlaneConjunctionPlot";
 import { TelemetryExportPanel } from "./components/TelemetryExportPanel";
+import { SolarStormKesslerLab } from "./components/SolarStormKesslerLab";
+import { COPY, Locale } from "./i18n";
 
-type WorkbenchTab = "ROUTING" | "CONJUNCTION" | "TELEMETRY";
+type WorkbenchTab = "ROUTING" | "CONJUNCTION" | "TELEMETRY" | "SOLAR_STORM";
 
 interface ThreatPreset {
   id: string;
@@ -82,7 +86,9 @@ const CORRIDOR_PRESETS: Array<{ label: string; origin: string; dest: string }> =
 ];
 
 export const App: React.FC = () => {
+  const [locale, setLocale] = useState<Locale>("EN");
   const [activeTab, setActiveTab] = useState<WorkbenchTab>("ROUTING");
+  const t = COPY[locale];
 
   // Walker-Delta Constellation Parameters
   const [altitudeKm, setAltitudeKm] = useState<number>(550);
@@ -114,9 +120,16 @@ export const App: React.FC = () => {
   const [ispS, setIspS] = useState<number>(230);
   const [burnExecuted, setBurnExecuted] = useState<boolean>(false);
 
+  // Tab 04: Geomagnetic Solar Storm & 50-Yr Kessler Cascade Lab State
+  const [f107Sfu, setF107Sfu] = useState<number>(145);
+  const [kpIndex, setKpIndex] = useState<number>(3.0);
+  const [ballisticCoeff, setBallisticCoeff] = useState<number>(45);
+  const [pmdRate, setPmdRate] = useState<number>(0.9);
+  const [initialDebrisCount, setInitialDebrisCount] = useState<number>(2400);
+  const [launchCadence, setLaunchCadence] = useState<number>(120);
+
   const totalSats = numPlanes * satsPerPlane;
 
-  // Deterministic live orbital clock loop (updates ~15 Hz for crisp telemetry + smooth 3D motion)
   useEffect(() => {
     if (timeWarp === 0) return;
     let lastTs = performance.now();
@@ -129,7 +142,6 @@ export const App: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [timeWarp]);
 
-  // Ensure targetSatId always exists when plane/slot counts change
   const safeTargetSatId = useMemo(() => {
     const pMatch = targetSatId.match(/^HEL-(\d+)-(\d+)$/);
     if (pMatch) {
@@ -207,6 +219,39 @@ export const App: React.FC = () => {
     ]
   );
 
+  const solarKessler = useMemo(
+    () =>
+      simulateSolarDragAndKessler({
+        altitudeKm,
+        f107Sfu,
+        kpIndex,
+        ballisticCoeffKgM2: ballisticCoeff,
+        wetMassKg,
+        ispS,
+        initialDebrisCount,
+        activeSatellites: totalSats,
+        postMissionDisposalRate: pmdRate,
+        launchCadencePerYear: launchCadence,
+      }),
+    [
+      altitudeKm,
+      f107Sfu,
+      kpIndex,
+      ballisticCoeff,
+      wetMassKg,
+      ispS,
+      initialDebrisCount,
+      totalSats,
+      pmdRate,
+      launchCadence,
+    ]
+  );
+
+  const missionDossier = useMemo(
+    () => buildMissionRiskDossier(constellation, routing, assessment, burnExecuted, solarKessler),
+    [constellation, routing, assessment, burnExecuted, solarKessler]
+  );
+
   const activeRisk = burnExecuted ? assessment.postBurnRiskLevel : assessment.preBurnRiskLevel;
   const activePc = burnExecuted ? assessment.postBurnPc : assessment.preBurnPc;
 
@@ -245,43 +290,83 @@ export const App: React.FC = () => {
     setDestinationId(nextDest);
   };
 
+  const handleSelectSatFrom3D = (satId: string) => {
+    setTargetSatId(satId);
+    setBurnExecuted(false);
+  };
+
+  const statusText = burnExecuted
+    ? t.statusCamNominal
+    : activeRisk === "RED"
+      ? t.statusConjunctionRed
+      : activeRisk === "AMBER"
+        ? t.statusConjunctionAmber
+        : t.statusOrbitNominal;
+
   return (
     <div className="app-shell">
-      {/* Top Mission Control Telemetry Header */}
+      {/* Top Mission Control Telemetry Header (2-Tier Balanced Architecture) */}
       <header className="mission-header">
-        <div className="brand-block">
-          <span className="brand-kicker">
-            HELIOS ORBITAL FDS // DETERMINISTIC LEO ASTRODYNAMICS TWIN
-          </span>
-          <h1 className="brand-title">
-            HELIOS-ORBITAL-LEO // OPTICAL ISL ROUTING &amp; KESSLER AVOIDANCE
-          </h1>
-          <span className="brand-sub">
-            WALKER-DELTA KEPLERIAN SOLVER · VACUUM LASER DIJKSTRA · FOSTER-1992 B-PLANE · HOHMANN / TSIOLKOVSKY CAM
-          </span>
+        <div className="header-top-row">
+          <div className="brand-block">
+            <span className="brand-kicker">{t.brandKicker}</span>
+            <h1 className="brand-title">{t.brandTitle}</h1>
+            <span className="brand-sub">{t.brandSub}</span>
+          </div>
+
+          <div className="header-actions-right">
+            <div className="lang-toggle" role="group" aria-label="Language Toggle">
+              <button
+                type="button"
+                className={`lang-btn ${locale === "EN" ? "active" : ""}`}
+                onClick={() => setLocale("EN")}
+              >
+                EN
+              </button>
+              <button
+                type="button"
+                className={`lang-btn ${locale === "VI" ? "active" : ""}`}
+                onClick={() => setLocale("VI")}
+              >
+                VI
+              </button>
+            </div>
+
+            <div
+              className={`status-pill ${
+                activeRisk === "RED" ? "red" : activeRisk === "AMBER" ? "amber" : "nominal"
+              }`}
+            >
+              <span className="status-dot" />
+              {statusText}
+            </div>
+          </div>
         </div>
 
-        <div className="header-telemetry-strip">
+        {/* Symmetrical 5-Column KPI Telemetry Strip */}
+        <div className="header-telemetry-grid">
           <div className="kpi-chip">
-            <span className="kpi-chip-label">ORBITAL VELOCITY</span>
+            <span className="kpi-chip-label">{t.kpiVelocity}</span>
             <span className="kpi-chip-value ice">
               {constellation.keplerian.orbitalVelocityKmS.toFixed(3)} KM/S
             </span>
           </div>
           <div className="kpi-chip">
-            <span className="kpi-chip-label">ORBITAL PERIOD</span>
+            <span className="kpi-chip-label">{t.kpiPeriod}</span>
             <span className="kpi-chip-value">
               {constellation.keplerian.orbitalPeriodMin.toFixed(2)} MIN
             </span>
           </div>
           <div className="kpi-chip">
-            <span className="kpi-chip-label">{originId}-{destinationId} LASER RTT</span>
+            <span className="kpi-chip-label">
+              {originId}-{destinationId} {t.kpiLaserRtt}
+            </span>
             <span className={`kpi-chip-value ${routing.leoBeatsFiber ? "emerald" : "gold"}`}>
               {routing.leoRttMs.toFixed(1)} MS
             </span>
           </div>
           <div className="kpi-chip">
-            <span className="kpi-chip-label">CONJUNCTION Pc</span>
+            <span className="kpi-chip-label">{t.kpiConjunctionPc}</span>
             <span
               className={`kpi-chip-value ${
                 activeRisk === "RED" ? "coral" : activeRisk === "AMBER" ? "gold" : "emerald"
@@ -290,58 +375,69 @@ export const App: React.FC = () => {
               {activePc < 1e-12 ? "< 1.0e-12" : activePc.toExponential(2)}
             </span>
           </div>
-          <div
-            className={`status-pill ${
-              activeRisk === "RED" ? "red" : activeRisk === "AMBER" ? "amber" : "nominal"
-            }`}
-          >
-            <span className="status-dot" />
-            {burnExecuted
-              ? "CAM NOMINAL"
-              : activeRisk === "RED"
-                ? "CONJUNCTION RED"
-                : activeRisk === "AMBER"
-                  ? "CONJUNCTION AMBER"
-                  : "ORBIT NOMINAL"}
+          <div className="kpi-chip kpi-chip-wide-mobile">
+            <span className="kpi-chip-label">{t.kpiSpaceWeather}</span>
+            <span
+              className={`kpi-chip-value ${
+                kpIndex >= 7
+                  ? "coral"
+                  : !solarKessler.fcc5yrCompliant
+                    ? "gold"
+                    : "emerald"
+              }`}
+            >
+              {solarKessler.noaaStormScale.split("_")[0]} ·{" "}
+              {solarKessler.fcc5yrCompliant ? "FCC PASS" : "FCC >5YR"}
+            </span>
           </div>
         </div>
       </header>
 
-      {/* 3 Workbench Tabs */}
+      {/* 4 Workbench Navigation Tabs */}
       <nav className="tab-bar" aria-label="Mission Control Workbenches">
         <button
           type="button"
           className={`tab-btn ${activeTab === "ROUTING" ? "active" : ""}`}
           onClick={() => setActiveTab("ROUTING")}
         >
-          01 // 3D LEO CONSTELLATION &amp; ISL LASER ROUTING
+          {t.tab01}
         </button>
         <button
           type="button"
           className={`tab-btn ${activeTab === "CONJUNCTION" ? "active" : ""}`}
           onClick={() => setActiveTab("CONJUNCTION")}
         >
-          02 // KESSLER DEBRIS CONJUNCTION &amp; DELTA-V BURN LAB
+          {t.tab02}
         </button>
         <button
           type="button"
           className={`tab-btn ${activeTab === "TELEMETRY" ? "active" : ""}`}
           onClick={() => setActiveTab("TELEMETRY")}
         >
-          03 // CCSDS CDM TELEMETRY &amp; TLE EPHEMERIS EXPORT
+          {t.tab03}
+        </button>
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === "SOLAR_STORM" ? "active" : ""}`}
+          onClick={() => setActiveTab("SOLAR_STORM")}
+        >
+          {t.tab04}
         </button>
       </nav>
 
       {/* Main Split Mission Stage: Interactive 3D Viewport + Active Workbench Controls */}
       <main className="stage-grid">
         <OrbitalScene3D
+          t={t}
           constellation={constellation}
           routing={routing}
           originId={originId}
           destinationId={destinationId}
           targetSatId={safeTargetSatId}
+          onSelectTargetSat={handleSelectSatFrom3D}
           conjunctionRisk={activeRisk}
           burnExecuted={burnExecuted}
+          kpIndex={kpIndex}
           cameraMode={cameraMode}
           onCameraModeChange={setCameraMode}
           showIslMesh={showIslMesh}
@@ -357,17 +453,19 @@ export const App: React.FC = () => {
           {activeTab === "ROUTING" && (
             <div className="panel">
               <div className="panel-header">
-                <span className="panel-title">01 // OPTICAL ISL LASER ROUTER &amp; SHELL CONTROLS</span>
+                <span className="panel-title">{t.tab01Header}</span>
                 <span className="panel-subtitle">
-                  {constellation.islLinks.length} ACTIVE LASER LINKS
+                  {constellation.islLinks.length} {t.activeLaserLinks}
                 </span>
               </div>
               <div className="panel-body">
                 {/* Quick Corridor Presets */}
                 <div className="field">
                   <div className="field-label">
-                    <span>INTERCONTINENTAL CORRIDOR PRESETS</span>
-                    <span className="field-value">{originId} &lt;-&gt; {destinationId}</span>
+                    <span>{t.corridorPresets}</span>
+                    <span className="field-value">
+                      {originId} &lt;-&gt; {destinationId}
+                    </span>
                   </div>
                   <div className="preset-row">
                     {CORRIDOR_PRESETS.map((p) => {
@@ -393,7 +491,7 @@ export const App: React.FC = () => {
                 <div className="control-grid">
                   <div className="field">
                     <label className="field-label" htmlFor="origin-select">
-                      <span>ORIGIN GATEWAY</span>
+                      <span>{t.originGateway}</span>
                       <span className="field-value">{originId}</span>
                     </label>
                     <select
@@ -411,7 +509,7 @@ export const App: React.FC = () => {
                   </div>
                   <div className="field">
                     <label className="field-label" htmlFor="dest-select">
-                      <span>DESTINATION GATEWAY</span>
+                      <span>{t.destGateway}</span>
                       <span className="field-value">{destinationId}</span>
                     </label>
                     <select
@@ -433,7 +531,7 @@ export const App: React.FC = () => {
                 <div className="control-grid">
                   <div className="field">
                     <label className="field-label" htmlFor="alt-range">
-                      <span>SHELL ALTITUDE</span>
+                      <span>{t.shellAltitude}</span>
                       <span className="field-value">{altitudeKm} KM</span>
                     </label>
                     <input
@@ -449,7 +547,7 @@ export const App: React.FC = () => {
                   </div>
                   <div className="field">
                     <label className="field-label" htmlFor="inc-range">
-                      <span>INCLINATION</span>
+                      <span>{t.inclination}</span>
                       <span className="field-value">{inclinationDeg} DEG</span>
                     </label>
                     <input
@@ -468,8 +566,10 @@ export const App: React.FC = () => {
                 <div className="control-grid">
                   <div className="field">
                     <label className="field-label" htmlFor="planes-select">
-                      <span>ORBITAL PLANES (P)</span>
-                      <span className="field-value">{numPlanes} PLANES</span>
+                      <span>{t.orbitalPlanes}</span>
+                      <span className="field-value">
+                        {numPlanes} {t.planesUnit}
+                      </span>
                     </label>
                     <select
                       id="planes-select"
@@ -479,15 +579,17 @@ export const App: React.FC = () => {
                     >
                       {[4, 6, 8, 9].map((p) => (
                         <option key={p} value={p}>
-                          {p} PLANES ({p * satsPerPlane} TOTAL SATS)
+                          {p} {t.planesUnit} ({p * satsPerPlane} {t.totalSatsUnit})
                         </option>
                       ))}
                     </select>
                   </div>
                   <div className="field">
                     <label className="field-label" htmlFor="slots-select">
-                      <span>SATS / PLANE</span>
-                      <span className="field-value">{satsPerPlane} / PLANE</span>
+                      <span>{t.satsPerPlane}</span>
+                      <span className="field-value">
+                        {satsPerPlane} {t.perPlaneUnit}
+                      </span>
                     </label>
                     <select
                       id="slots-select"
@@ -497,7 +599,7 @@ export const App: React.FC = () => {
                     >
                       {[8, 12, 16].map((s) => (
                         <option key={s} value={s}>
-                          {s} SATS / PLANE ({numPlanes * s} TOTAL)
+                          {s} {t.perPlaneUnit} ({numPlanes * s} {t.totalSatsUnit})
                         </option>
                       ))}
                     </select>
@@ -506,89 +608,98 @@ export const App: React.FC = () => {
 
                 {/* Routing Physics Telemetry Cards */}
                 <div className="metric-grid">
-                  <div className={`metric-card ${routing.leoBeatsFiber ? "highlight-emerald" : "highlight-ice"}`}>
-                    <span className="metric-label">LEO OPTICAL ISL RTT</span>
+                  <div
+                    className={`metric-card ${
+                      routing.leoBeatsFiber ? "highlight-emerald" : "highlight-ice"
+                    }`}
+                  >
+                    <span className="metric-label">{t.leoIslRtt}</span>
                     <span className={`metric-val ${routing.leoBeatsFiber ? "emerald" : "ice"}`}>
                       {routing.leoRttMs.toFixed(2)} ms
                     </span>
                     <span className="metric-note">
-                      {Math.round(routing.leoTotalPathKm).toLocaleString()} km vacuum · {routing.hopCount} sats
+                      {Math.round(routing.leoTotalPathKm).toLocaleString()} km vacuum ·{" "}
+                      {routing.hopCount} sats
                     </span>
                   </div>
                   <div className="metric-card">
-                    <span className="metric-label">SUBSEA SMF-28 FIBER RTT</span>
+                    <span className="metric-label">{t.subseaFiberRtt}</span>
                     <span className="metric-val gold">{routing.fiberRttMs.toFixed(2)} ms</span>
                     <span className="metric-note">
                       {Math.round(routing.subseaFiberKm).toLocaleString()} km fiber (n=1.47, 1.25x)
                     </span>
                   </div>
                   <div className="metric-card">
-                    <span className="metric-label">NET LATENCY ADVANTAGE</span>
+                    <span className="metric-label">{t.netLatencyAdvantage}</span>
                     <span className={`metric-val ${routing.leoBeatsFiber ? "emerald" : "coral"}`}>
                       {routing.leoBeatsFiber ? "-" : "+"}
                       {Math.abs(routing.latencySavingsMs).toFixed(2)} ms
                     </span>
                     <span className="metric-note">
                       {routing.leoBeatsFiber
-                        ? `LEO FASTER BY ${routing.speedupPct.toFixed(1)}%`
-                        : "SHORT-HAUL FIBER ADVANTAGE"}
+                        ? `${t.leoFasterBy} ${routing.speedupPct.toFixed(1)}%`
+                        : t.shortHaulFiber}
                     </span>
                   </div>
                   <div className="metric-card">
-                    <span className="metric-label">MESH TOPOLOGY &amp; MAX LOS</span>
+                    <span className="metric-label">{t.meshTopologyLos}</span>
                     <span className="metric-val ice">
                       {Math.round(constellation.keplerian.maxIslLosKm).toLocaleString()} km
                     </span>
                     <span className="metric-note">
                       {constellation.connectedComponents === 1
-                        ? "100% CONNECTED SINGLE MESH"
-                        : `${constellation.connectedComponents} PARTITIONS`}
+                        ? t.connectedSingleMesh
+                        : `${constellation.connectedComponents} ${t.partitionsUnit}`}
                     </span>
                   </div>
                 </div>
 
-                {/* Hop-by-Hop Optical Route Table */}
+                {/* Hop-by-Hop Optical Route Table with Mobile-Safe Scroll Container */}
                 <div>
                   <div className="field-label" style={{ marginBottom: "6px" }}>
-                    <span>DIJKSTRA HOP-BY-HOP OPTICAL PATH TELEMETRY</span>
-                    <span className="field-value">ONE-WAY {routing.leoOneWayMs.toFixed(2)} MS</span>
+                    <span>{t.dijkstraTelemetryTitle}</span>
+                    <span className="field-value">
+                      {t.oneWayPrefix} {routing.leoOneWayMs.toFixed(2)} MS
+                    </span>
                   </div>
-                  <table className="telemetry-table">
-                    <thead>
-                      <tr>
-                        <th>#</th>
-                        <th>LINK SEGMENT</th>
-                        <th>MODE</th>
-                        <th>RANGE (KM)</th>
-                        <th>1-WAY (MS)</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {routing.hops.map((hop, idx) => (
-                        <tr key={`${hop.fromNode}-${hop.toNode}-${idx}`}>
-                          <td>{String(idx + 1).padStart(2, "0")}</td>
-                          <td>
-                            {hop.fromNode} -&gt; {hop.toNode}
-                          </td>
-                          <td>
-                            <span
-                              className={`tag ${
-                                hop.linkType === "UPLINK" || hop.linkType === "DOWNLINK"
-                                  ? "uplink"
-                                  : hop.linkType === "ISL_INTRA"
-                                    ? "intra"
-                                    : "cross"
-                              }`}
-                            >
-                              {hop.linkType}
-                            </span>
-                          </td>
-                          <td>{hop.distanceKm.toFixed(1)}</td>
-                          <td>{hop.oneWayMs.toFixed(2)}</td>
+                  <div className="table-scroll-wrap">
+                    <table className="telemetry-table">
+                      <thead>
+                        <tr>
+                          <th>#</th>
+                          <th>{t.colSegment}</th>
+                          <th>{t.colMode}</th>
+                          <th>{t.colRange}</th>
+                          <th>{t.colOneWay}</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {routing.hops.map((hop, idx) => (
+                          <tr key={`${hop.fromNode}-${hop.toNode}-${idx}`}>
+                            <td className="nowrap">{String(idx + 1).padStart(2, "0")}</td>
+                            <td className="nowrap">
+                              {hop.fromNode} -&gt; {hop.toNode}
+                            </td>
+                            <td className="nowrap">
+                              <span
+                                className={`tag ${
+                                  hop.linkType === "UPLINK" || hop.linkType === "DOWNLINK"
+                                    ? "uplink"
+                                    : hop.linkType === "ISL_INTRA"
+                                      ? "intra"
+                                      : "cross"
+                                }`}
+                              >
+                                {hop.linkType}
+                              </span>
+                            </td>
+                            <td className="nowrap">{hop.distanceKm.toFixed(1)}</td>
+                            <td className="nowrap">{hop.oneWayMs.toFixed(2)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               </div>
             </div>
@@ -597,16 +708,14 @@ export const App: React.FC = () => {
           {activeTab === "CONJUNCTION" && (
             <div className="panel">
               <div className="panel-header">
-                <span className="panel-title">02 // KESSLER CONJUNCTION &amp; HOHMANN CAM LAB</span>
-                <span className="panel-subtitle">
-                  THRESHOLD: Pc &gt;= 1.0E-4 RED
-                </span>
+                <span className="panel-title">{t.tab02Header}</span>
+                <span className="panel-subtitle">{t.tab02Sub}</span>
               </div>
               <div className="panel-body">
                 {/* Threat Scenario Presets */}
                 <div className="field">
                   <div className="field-label">
-                    <span>INJECT KESSLER CONJUNCTION SCENARIO</span>
+                    <span>{t.injectScenario}</span>
                     <span className="field-value">{debrisId}</span>
                   </div>
                   <div className="preset-row">
@@ -614,7 +723,9 @@ export const App: React.FC = () => {
                       <button
                         key={p.id}
                         type="button"
-                        className={`preset-btn ${debrisId === p.debrisId && !burnExecuted ? "active" : ""}`}
+                        className={`preset-btn ${
+                          debrisId === p.debrisId && !burnExecuted ? "active" : ""
+                        }`}
                         onClick={() => applyThreatPreset(p)}
                       >
                         {p.label}
@@ -627,7 +738,7 @@ export const App: React.FC = () => {
                 <div className="control-grid">
                   <div className="field">
                     <label className="field-label" htmlFor="target-sat-select">
-                      <span>PROTECTED SATELLITE</span>
+                      <span>{t.protectedSat}</span>
                       <span className="field-value">{safeTargetSatId}</span>
                     </label>
                     <select
@@ -648,8 +759,8 @@ export const App: React.FC = () => {
                   </div>
                   <div className="field">
                     <label className="field-label" htmlFor="debris-select">
-                      <span>KESSLER DEBRIS OBJECT</span>
-                      <span className="field-value">ACTIVE</span>
+                      <span>{t.kesslerDebrisObj}</span>
+                      <span className="field-value">{t.activeTag}</span>
                     </label>
                     <select
                       id="debris-select"
@@ -673,7 +784,7 @@ export const App: React.FC = () => {
                 <div className="control-grid">
                   <div className="field">
                     <label className="field-label" htmlFor="miss-radial-range">
-                      <span>RADIAL MISS ΔR</span>
+                      <span>{t.radialMiss}</span>
                       <span className="field-value">{missRadialM} M</span>
                     </label>
                     <input
@@ -692,7 +803,7 @@ export const App: React.FC = () => {
                   </div>
                   <div className="field">
                     <label className="field-label" htmlFor="miss-intrack-range">
-                      <span>IN-TRACK MISS ΔT</span>
+                      <span>{t.intrackMiss}</span>
                       <span className="field-value">{missIntrackM} M</span>
                     </label>
                     <input
@@ -714,7 +825,7 @@ export const App: React.FC = () => {
                 <div className="control-grid">
                   <div className="field">
                     <label className="field-label" htmlFor="dh-range">
-                      <span>HOHMANN RAISE Δh</span>
+                      <span>{t.hohmannRaise}</span>
                       <span className="field-value">+{deltaAltitudeKm.toFixed(1)} KM</span>
                     </label>
                     <input
@@ -730,8 +841,10 @@ export const App: React.FC = () => {
                   </div>
                   <div className="field">
                     <label className="field-label" htmlFor="lead-orbits-range">
-                      <span>BURN LEAD TIME</span>
-                      <span className="field-value">{leadOrbits.toFixed(1)} ORBITS</span>
+                      <span>{t.burnLeadTime}</span>
+                      <span className="field-value">
+                        {leadOrbits.toFixed(1)} {t.orbitsUnit}
+                      </span>
                     </label>
                     <input
                       id="lead-orbits-range"
@@ -749,7 +862,7 @@ export const App: React.FC = () => {
                 <div className="control-grid">
                   <div className="field">
                     <label className="field-label" htmlFor="mass-range">
-                      <span>SPACECRAFT WET MASS m0</span>
+                      <span>{t.wetMass}</span>
                       <span className="field-value">{wetMassKg} KG</span>
                     </label>
                     <input
@@ -765,7 +878,7 @@ export const App: React.FC = () => {
                   </div>
                   <div className="field">
                     <label className="field-label" htmlFor="isp-select">
-                      <span>PROPULSION THRUSTER Isp</span>
+                      <span>{t.thrusterIsp}</span>
                       <span className="field-value">{ispS} S</span>
                     </label>
                     <select
@@ -782,15 +895,16 @@ export const App: React.FC = () => {
                 </div>
 
                 {/* Primary Maneuver Command */}
-                <div style={{ display: "flex", gap: "8px" }}>
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                   <button
                     type="button"
                     className={`action-btn ${!burnExecuted ? "burn-armed" : ""}`}
+                    style={{ flex: 1 }}
                     onClick={handleExecuteAvoidanceBurn}
                   >
                     {burnExecuted
-                      ? `AVOIDANCE ORBIT ACTIVE (+${deltaAltitudeKm.toFixed(1)} KM RAISED)`
-                      : "EXECUTE DELTA-V AVOIDANCE BURN"}
+                      ? `${t.avoidanceActivePrefix} (+${deltaAltitudeKm.toFixed(1)} KM)`
+                      : t.executeBurn}
                   </button>
                   {burnExecuted && (
                     <button
@@ -799,15 +913,17 @@ export const App: React.FC = () => {
                       style={{ width: "auto", whiteSpace: "nowrap" }}
                       onClick={handleResetConjunction}
                     >
-                      RESET THREAT
+                      {t.resetThreat}
                     </button>
                   )}
                 </div>
 
                 {/* Burn & Tsiolkovsky Telemetry Cards */}
                 <div className="metric-grid-3">
-                  <div className={`metric-card ${burnExecuted ? "highlight-emerald" : "highlight-coral"}`}>
-                    <span className="metric-label">ACTIVE MISS DIST</span>
+                  <div
+                    className={`metric-card ${burnExecuted ? "highlight-emerald" : "highlight-coral"}`}
+                  >
+                    <span className="metric-label">{t.activeMissDist}</span>
                     <span className={`metric-val ${burnExecuted ? "emerald" : "coral"}`}>
                       {burnExecuted
                         ? `${assessment.postBurnMissKm.toFixed(2)} km`
@@ -820,7 +936,7 @@ export const App: React.FC = () => {
                     </span>
                   </div>
                   <div className="metric-card highlight-ice">
-                    <span className="metric-label">HOHMANN TOTAL Δv</span>
+                    <span className="metric-label">{t.hohmannTotalDv}</span>
                     <span className="metric-val ice">
                       {assessment.totalDeltaVMS.toFixed(3)} m/s
                     </span>
@@ -829,7 +945,7 @@ export const App: React.FC = () => {
                     </span>
                   </div>
                   <div className="metric-card">
-                    <span className="metric-label">TSIOLKOVSKY Δm</span>
+                    <span className="metric-label">{t.tsiolkovskyMass}</span>
                     <span className="metric-val gold">
                       {assessment.propellantMassG.toFixed(1)} g
                     </span>
@@ -841,16 +957,17 @@ export const App: React.FC = () => {
 
                 <div className="metric-grid">
                   <div className="metric-card">
-                    <span className="metric-label">RADIAL / PHASING CLEARANCE</span>
+                    <span className="metric-label">{t.radialPhasingClearance}</span>
                     <span className="metric-val emerald">
-                      +{assessment.radialShiftKm.toFixed(2)} / +{assessment.alongTrackShiftKm.toFixed(2)} km
+                      +{assessment.radialShiftKm.toFixed(2)} / +
+                      {assessment.alongTrackShiftKm.toFixed(2)} km
                     </span>
                     <span className="metric-note">
-                      NEW ORBIT: {assessment.postBurnAltitudeKm.toFixed(2)} KM CIRCULAR
+                      {t.newOrbitPrefix}: {assessment.postBurnAltitudeKm.toFixed(2)} KM CIRCULAR
                     </span>
                   </div>
                   <div className="metric-card">
-                    <span className="metric-label">PRE -&gt; POST FOSTER Pc</span>
+                    <span className="metric-label">{t.prePostFosterPc}</span>
                     <span className="metric-val">
                       <span style={{ color: "var(--coral)" }}>
                         {assessment.preBurnPc.toExponential(2)}
@@ -863,7 +980,8 @@ export const App: React.FC = () => {
                       </span>
                     </span>
                     <span className="metric-note">
-                      STATUS: {assessment.preBurnRiskLevel} -&gt; {assessment.postBurnRiskLevel}
+                      {t.statusLabel}: {assessment.preBurnRiskLevel} -&gt;{" "}
+                      {assessment.postBurnRiskLevel}
                     </span>
                   </div>
                 </div>
@@ -873,9 +991,33 @@ export const App: React.FC = () => {
 
           {activeTab === "TELEMETRY" && (
             <TelemetryExportPanel
+              t={t}
               constellation={constellation}
               assessment={assessment}
               burnExecuted={burnExecuted}
+              dossier={missionDossier}
+            />
+          )}
+
+          {activeTab === "SOLAR_STORM" && (
+            <SolarStormKesslerLab
+              t={t}
+              altitudeKm={altitudeKm}
+              onAltitudeChange={setAltitudeKm}
+              f107Sfu={f107Sfu}
+              onF107Change={setF107Sfu}
+              kpIndex={kpIndex}
+              onKpChange={setKpIndex}
+              ballisticCoeff={ballisticCoeff}
+              onBallisticCoeffChange={setBallisticCoeff}
+              pmdRate={pmdRate}
+              onPmdRateChange={setPmdRate}
+              initialDebrisCount={initialDebrisCount}
+              onInitialDebrisChange={setInitialDebrisCount}
+              launchCadence={launchCadence}
+              onLaunchCadenceChange={setLaunchCadence}
+              result={solarKessler}
+              dossier={missionDossier}
             />
           )}
         </section>
@@ -884,6 +1026,7 @@ export const App: React.FC = () => {
       {/* Secondary Analytical Telemetry Stage: Crisp SVG Charts */}
       <section className="analytics-grid" aria-label="Analytical Visualizations">
         <LatencyComparisonChart
+          t={t}
           config={constellationConfig}
           activeRouting={routing}
           onSelectPair={(o, d) => {
@@ -892,14 +1035,12 @@ export const App: React.FC = () => {
             setActiveTab("ROUTING");
           }}
         />
-        <BPlaneConjunctionPlot assessment={assessment} burnExecuted={burnExecuted} />
+        <BPlaneConjunctionPlot t={t} assessment={assessment} burnExecuted={burnExecuted} />
       </section>
 
       <footer className="footer-bar">
-        <span>
-          HELIOS-ORBITAL-LEO v1.0.0 · WGS84 GM=398600.4418 KM^3/S^2 · R_EARTH=6371.0 KM · 100% DETERMINISTIC ENGINE PARITY (PYTHON 3.12 FASTAPI / TYPESCRIPT)
-        </span>
-        <span>ARCHITECTED BY TRUONG VAN TINH (GITHUB.COM/TVT987)</span>
+        <span>{t.footerSpecs}</span>
+        <span>{t.footerArchitect}</span>
       </footer>
     </div>
   );

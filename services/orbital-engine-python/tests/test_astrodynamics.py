@@ -11,12 +11,18 @@ from fastapi.testclient import TestClient
 
 from app.astrodynamics import (
     C_VACUUM_KM_S,
+    FCC_DEORBIT_MAX_YEARS,
     G0_M_S2,
     GM_EARTH,
     R_EARTH,
     assess_conjunction_and_avoidance,
+    classify_noaa_storm,
+    compute_active_deorbit_burn,
+    compute_exospheric_temp_k,
     compute_foster_2d_pc,
     compute_keplerian_metrics,
+    compute_natural_deorbit_lifetime_yr,
+    compute_thermospheric_density,
     compute_tle_checksum,
     eci_to_latlon,
     euclidean_distance,
@@ -26,6 +32,7 @@ from app.astrodynamics import (
     has_unobstructed_los,
     latlon_to_eci,
     route_isl_vs_fiber,
+    simulate_solar_drag_and_kessler,
 )
 from app.main import app
 
@@ -316,3 +323,221 @@ def test_vacuum_speed_of_light_ratio_explains_leo_advantage() -> None:
     assert res.fiber_speed_km_s == pytest.approx(C_VACUUM_KM_S / 1.47, rel=1e-9)
     assert res.subsea_fiber_km == pytest.approx(res.great_circle_km * 1.25, rel=1e-9)
     assert res.leo_beats_fiber is True
+
+
+# --- v2.0 Geomagnetic Solar Storm Drag, FCC 5-Year De-Orbit & Kessler Cascade Suite ---
+
+
+def test_exospheric_temperature_and_noaa_g_scale_classification() -> None:
+    t_quiet = compute_exospheric_temp_k(75.0, 1.0)
+    t_nominal = compute_exospheric_temp_k(145.0, 3.0)
+    t_extreme = compute_exospheric_temp_k(290.0, 9.0)
+    assert 600.0 < t_quiet < t_nominal < t_extreme < 2000.0
+    assert t_nominal == pytest.approx(933.402566, rel=1e-5)
+    assert classify_noaa_storm(2.0) == "G0_QUIET"
+    assert classify_noaa_storm(5.0) == "G1_MINOR"
+    assert classify_noaa_storm(6.2) == "G2_MODERATE"
+    assert classify_noaa_storm(7.0) == "G3_STRONG"
+    assert classify_noaa_storm(8.4) == "G4_SEVERE"
+    assert classify_noaa_storm(9.0) == "G5_EXTREME"
+
+
+def test_thermospheric_density_monotonic_in_altitude_f107_and_kp() -> None:
+    rho_400, _, _ = compute_thermospheric_density(400.0, 145.0, 3.0)
+    rho_550, _, _ = compute_thermospheric_density(550.0, 145.0, 3.0)
+    rho_800, _, _ = compute_thermospheric_density(800.0, 145.0, 3.0)
+    assert rho_400 > rho_550 > rho_800 > 0.0
+
+    rho_quiet, _, _ = compute_thermospheric_density(550.0, 75.0, 1.0)
+    rho_storm, _, _ = compute_thermospheric_density(550.0, 290.0, 9.0)
+    # G5 extreme geomagnetic storm expands thermosphere by > 10x relative to moderate reference
+    assert rho_storm > rho_550 * 10.0
+    assert rho_550 > rho_quiet * 2.0
+
+
+def test_king_hele_drag_decay_scales_inversely_with_ballistic_coefficient() -> None:
+    light_panel = simulate_solar_drag_and_kessler(altitude_km=550.0, f107_sfu=145.0, kp_index=3.0, ballistic_coeff_kg_m2=45.0)
+    dense_bus = simulate_solar_drag_and_kessler(altitude_km=550.0, f107_sfu=145.0, kp_index=3.0, ballistic_coeff_kg_m2=90.0)
+    assert light_panel.altitude_decay_km_per_month == pytest.approx(2.0 * dense_bus.altitude_decay_km_per_month, rel=1e-9)
+    assert light_panel.station_keeping_dv_m_s_year == pytest.approx(2.0 * dense_bus.station_keeping_dv_m_s_year, rel=1e-9)
+
+
+def test_g5_extreme_solar_storm_surges_decay_and_station_keeping_dv() -> None:
+    nominal = simulate_solar_drag_and_kessler(altitude_km=550.0, f107_sfu=145.0, kp_index=3.0)
+    g5 = simulate_solar_drag_and_kessler(altitude_km=550.0, f107_sfu=290.0, kp_index=9.0)
+    assert g5.noaa_storm_scale == "G5_EXTREME"
+    assert g5.altitude_decay_km_per_month > nominal.altitude_decay_km_per_month * 10.0
+    assert g5.station_keeping_dv_m_s_year > 80.0
+    assert g5.natural_deorbit_lifetime_yr < 1.0
+    assert g5.fcc_5yr_compliant is True
+
+
+def test_fcc_5year_deorbit_compliance_rule_across_leo_shells() -> None:
+    low_shell = simulate_solar_drag_and_kessler(altitude_km=450.0, f107_sfu=145.0, kp_index=3.0, ballistic_coeff_kg_m2=45.0)
+    nominal_550 = simulate_solar_drag_and_kessler(altitude_km=550.0, f107_sfu=145.0, kp_index=3.0, ballistic_coeff_kg_m2=45.0)
+    solar_min_550 = simulate_solar_drag_and_kessler(altitude_km=550.0, f107_sfu=75.0, kp_index=1.0, ballistic_coeff_kg_m2=45.0)
+    high_shell = simulate_solar_drag_and_kessler(altitude_km=800.0, f107_sfu=145.0, kp_index=3.0, ballistic_coeff_kg_m2=45.0)
+
+    assert low_shell.fcc_5yr_compliant is True
+    assert low_shell.natural_deorbit_lifetime_yr <= FCC_DEORBIT_MAX_YEARS
+    assert nominal_550.fcc_5yr_compliant is True
+    assert nominal_550.natural_deorbit_lifetime_yr == pytest.approx(4.807, abs=0.05)
+    # Solar minimum suppresses thermospheric density so uncontrolled 550 km exceeds 5-year FCC cap
+    assert solar_min_550.fcc_5yr_compliant is False
+    assert solar_min_550.natural_deorbit_lifetime_yr > FCC_DEORBIT_MAX_YEARS
+    assert high_shell.fcc_5yr_compliant is False
+    assert high_shell.natural_deorbit_lifetime_yr > 50.0
+
+
+def test_active_deorbit_perigee_lowering_dv_and_tsiolkovsky_propellant() -> None:
+    dv_550, prop_550 = compute_active_deorbit_burn(550.0, wet_mass_kg=260.0, isp_s=230.0)
+    dv_850, prop_850 = compute_active_deorbit_burn(850.0, wet_mass_kg=260.0, isp_s=230.0)
+    dv_200, prop_200 = compute_active_deorbit_burn(200.0, wet_mass_kg=260.0, isp_s=230.0)
+    assert dv_200 == 0.0 and prop_200 == 0.0
+    assert 95.0 < dv_550 < 105.0
+    assert dv_850 > dv_550
+    expected_prop = 260.0 * (1.0 - math.exp(-dv_550 / (230.0 * G0_M_S2)))
+    assert prop_550 == pytest.approx(expected_prop, rel=1e-9)
+    assert prop_850 > prop_550
+
+
+def test_station_keeping_propellant_hall_ion_vs_chemical_efficiency() -> None:
+    chem = simulate_solar_drag_and_kessler(altitude_km=500.0, f107_sfu=210.0, kp_index=7.0, wet_mass_kg=260.0, isp_s=230.0)
+    hall = simulate_solar_drag_and_kessler(altitude_km=500.0, f107_sfu=210.0, kp_index=7.0, wet_mass_kg=260.0, isp_s=1600.0)
+    assert chem.station_keeping_dv_m_s_year == pytest.approx(hall.station_keeping_dv_m_s_year, rel=1e-9)
+    assert hall.annual_sk_propellant_kg < chem.annual_sk_propellant_kg / 5.0
+
+
+def test_kessler_50yr_cascade_self_cleaning_vs_supercritical_regime() -> None:
+    clean = simulate_solar_drag_and_kessler(
+        altitude_km=550.0, f107_sfu=145.0, kp_index=3.0, post_mission_disposal_rate=0.90, launch_cadence_per_year=120
+    )
+    elevated = simulate_solar_drag_and_kessler(
+        altitude_km=700.0, f107_sfu=145.0, kp_index=3.0, post_mission_disposal_rate=0.90, launch_cadence_per_year=120
+    )
+    cascade = simulate_solar_drag_and_kessler(
+        altitude_km=850.0, f107_sfu=110.0, kp_index=2.0, post_mission_disposal_rate=0.60, launch_cadence_per_year=240
+    )
+
+    assert len(clean.trajectory) == 51
+    assert clean.trajectory[0].year == 0
+    assert clean.trajectory[-1].year == 50
+    assert clean.kessler_regime == "SELF_CLEANING"
+    assert clean.debris_year_50_active < clean.initial_debris_count
+    assert elevated.kessler_regime == "ELEVATED_GROWTH"
+    assert cascade.kessler_regime == "SUPERCRITICAL_CASCADE"
+    assert cascade.debris_year_50_active > cascade.initial_debris_count * 5.0
+
+
+def test_kessler_mitigated_fcc_99_trajectory_dominates_unmitigated_policy() -> None:
+    res = simulate_solar_drag_and_kessler(
+        altitude_km=800.0, f107_sfu=120.0, kp_index=2.0, post_mission_disposal_rate=0.65, launch_cadence_per_year=200
+    )
+    assert res.debris_year_50_mitigated < res.debris_year_50_active
+    assert res.cumulative_breakups_50yr_mitigated < res.cumulative_breakups_50yr_active
+    for pt in res.trajectory:
+        assert pt.debris_mitigated_fcc <= pt.debris_active_policy
+
+
+def test_natural_deorbit_integrator_reentry_and_cap_edges() -> None:
+    zero_yr, capped_low = compute_natural_deorbit_lifetime_yr(120.0, 145.0, 3.0, 45.0)
+    assert zero_yr == 0.0
+    assert capped_low is False
+
+    high_yr, capped_high = compute_natural_deorbit_lifetime_yr(1400.0, 75.0, 1.0, 120.0, max_years=100.0)
+    assert high_yr == pytest.approx(100.0, abs=1e-6)
+    assert capped_high is True
+
+
+def test_solar_drag_python_typescript_parity_anchor() -> None:
+    # Verified cross-language deterministic anchor values (Python 3.12 <-> TypeScript)
+    res = simulate_solar_drag_and_kessler(
+        altitude_km=550.0,
+        f107_sfu=145.0,
+        kp_index=3.0,
+        ballistic_coeff_kg_m2=45.0,
+        wet_mass_kg=260.0,
+        isp_s=230.0,
+        initial_debris_count=2400,
+        active_satellites=72,
+        post_mission_disposal_rate=0.90,
+        launch_cadence_per_year=120,
+    )
+    assert res.exospheric_temp_k == pytest.approx(933.402566, rel=1e-5)
+    assert res.thermospheric_density_kg_m3 == pytest.approx(3.516035e-13, rel=1e-5)
+    assert res.altitude_decay_km_per_month == pytest.approx(1.0792, rel=1e-3)
+    assert res.station_keeping_dv_m_s_year == pytest.approx(7.100, rel=1e-3)
+    assert res.natural_deorbit_lifetime_yr == pytest.approx(4.807, rel=1e-3)
+    assert res.active_deorbit_dv_m_s == pytest.approx(99.08, rel=1e-3)
+    assert res.debris_year_50_active == pytest.approx(485.6, abs=0.5)
+    assert res.debris_year_50_mitigated == pytest.approx(191.4, abs=0.5)
+
+
+def test_api_solar_drag_nominal_and_storm_endpoints() -> None:
+    resp_nom = client.post(
+        "/api/v1/environment/solar-drag",
+        json={
+            "altitude_km": 550.0,
+            "f107_sfu": 145.0,
+            "kp_index": 3.0,
+            "ballistic_coeff_kg_m2": 45.0,
+            "wet_mass_kg": 260.0,
+            "isp_s": 230.0,
+            "initial_debris_count": 2400,
+            "active_satellites": 72,
+            "post_mission_disposal_rate": 0.90,
+            "launch_cadence_per_year": 120,
+        },
+    )
+    assert resp_nom.status_code == 200
+    body = resp_nom.json()
+    assert body["noaa_storm_scale"] == "G0_QUIET"
+    assert body["fcc_5yr_compliant"] is True
+    assert body["kessler_regime"] == "SELF_CLEANING"
+    assert len(body["trajectory"]) == 51
+
+    resp_g5 = client.post(
+        "/api/v1/environment/solar-drag",
+        json={
+            "altitude_km": 550.0,
+            "f107_sfu": 290.0,
+            "kp_index": 9.0,
+            "ballistic_coeff_kg_m2": 45.0,
+        },
+    )
+    assert resp_g5.status_code == 200
+    g5_body = resp_g5.json()
+    assert g5_body["noaa_storm_scale"] == "G5_EXTREME"
+    assert g5_body["altitude_decay_km_per_month"] > body["altitude_decay_km_per_month"] * 10.0
+
+
+def test_api_solar_drag_kessler_cascade_and_validation_errors() -> None:
+    resp_cas = client.post(
+        "/api/v1/environment/solar-drag",
+        json={
+            "altitude_km": 900.0,
+            "f107_sfu": 100.0,
+            "kp_index": 2.0,
+            "post_mission_disposal_rate": 0.55,
+            "launch_cadence_per_year": 260,
+        },
+    )
+    assert resp_cas.status_code == 200
+    cas_body = resp_cas.json()
+    assert cas_body["fcc_5yr_compliant"] is False
+    assert cas_body["kessler_regime"] == "SUPERCRITICAL_CASCADE"
+    assert cas_body["debris_year_50_active"] > cas_body["debris_year_50_mitigated"]
+
+    # Validation boundaries
+    bad_f107 = client.post("/api/v1/environment/solar-drag", json={"f107_sfu": 450.0})
+    assert bad_f107.status_code == 422
+    bad_kp = client.post("/api/v1/environment/solar-drag", json={"kp_index": 12.0})
+    assert bad_kp.status_code == 422
+    bad_pmd = client.post("/api/v1/environment/solar-drag", json={"post_mission_disposal_rate": 1.5})
+    assert bad_pmd.status_code == 422
+
+
+def test_api_health_v2_version_reported() -> None:
+    resp = client.get("/health")
+    assert resp.status_code == 200
+    assert resp.json()["version"] == "2.0.0"

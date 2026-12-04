@@ -1,7 +1,9 @@
 import React, { useMemo } from "react";
 import { ConstellationConfig, RoutingComparison, routeIslVsFiber } from "../engines/orbitalEngine";
+import { MissionCopy } from "../i18n";
 
 interface LatencyComparisonChartProps {
+  t: MissionCopy;
   config: ConstellationConfig;
   activeRouting: RoutingComparison;
   onSelectPair: (originId: string, destinationId: string) => void;
@@ -17,6 +19,7 @@ const BENCHMARK_PAIRS: Array<[string, string]> = [
 ];
 
 export const LatencyComparisonChart: React.FC<LatencyComparisonChartProps> = ({
+  t,
   config,
   activeRouting,
   onSelectPair,
@@ -51,26 +54,23 @@ export const LatencyComparisonChart: React.FC<LatencyComparisonChartProps> = ({
     ...rows.map((r) => Math.max(r.data.fiberRttMs, r.data.leoRttMs))
   );
 
-  const svgWidth = 640;
+  // Tighter 560px viewBox yields larger, ultra-legible typography on BOTH Desktop and Mobile
+  const svgWidth = 560;
   const rowHeight = 46;
   const topPad = 28;
-  const bottomPad = 28;
-  const leftLabelW = 104;
-  const rightStatW = 128;
+  const bottomPad = 26;
+  const leftLabelW = 98;
+  const rightStatW = 112;
   const plotW = svgWidth - leftLabelW - rightStatW;
   const svgHeight = topPad + rows.length * rowHeight + bottomPad;
 
-  const ticks = [0, 50, 100, 150, 200, 250].filter((t) => t <= maxRtt + 20);
+  const ticks = [0, 50, 100, 150, 200, 250].filter((tick) => tick <= maxRtt + 20);
 
   return (
     <div className="panel">
       <div className="panel-header">
-        <span className="panel-title">
-          RTT BENCHMARK // LEO VACUUM OPTICAL ISL VS SUBSEA SMF-28 FIBER
-        </span>
-        <span className="panel-subtitle">
-          C = 299,792 KM/S VS C/1.47 (1.25X CABLE TORTUOSITY)
-        </span>
+        <span className="panel-title">{t.rttChartTitle}</span>
+        <span className="panel-subtitle">{t.rttChartSub}</span>
       </div>
       <div className="panel-body">
         <svg
@@ -80,7 +80,6 @@ export const LatencyComparisonChart: React.FC<LatencyComparisonChartProps> = ({
           aria-label="LEO Vacuum Optical ISL versus Subsea Fiber Round Trip Latency Comparison"
           style={{ display: "block" }}
         >
-          {/* Vertical Gridlines */}
           {ticks.map((tick) => {
             const x = leftLabelW + (tick / maxRtt) * plotW;
             return (
@@ -95,9 +94,9 @@ export const LatencyComparisonChart: React.FC<LatencyComparisonChartProps> = ({
                 />
                 <text
                   x={x}
-                  y={svgHeight - 8}
-                  fill="#64748b"
-                  fontSize="10"
+                  y={svgHeight - 7}
+                  fill="#94a3b8"
+                  fontSize="10.5"
                   fontFamily="JetBrains Mono, monospace"
                   textAnchor="middle"
                 >
@@ -113,21 +112,21 @@ export const LatencyComparisonChart: React.FC<LatencyComparisonChartProps> = ({
             <text
               x={15}
               y={-2}
-              fill="#94a3b8"
-              fontSize="10"
+              fill="#cbd5e1"
+              fontSize="10.5"
               fontFamily="JetBrains Mono, monospace"
             >
-              LEO OPTICAL ISL RTT
+              {t.rttLegendLeo}
             </text>
-            <rect x={160} y={-8} width={10} height={6} fill="#FBBF24" fillOpacity={0.78} />
+            <rect x={165} y={-8} width={10} height={6} fill="#FBBF24" fillOpacity={0.82} />
             <text
-              x={175}
+              x={180}
               y={-2}
-              fill="#94a3b8"
-              fontSize="10"
+              fill="#cbd5e1"
+              fontSize="10.5"
               fontFamily="JetBrains Mono, monospace"
             >
-              SUBSEA FIBER RTT
+              {t.rttLegendFiber}
             </text>
           </g>
 
@@ -158,26 +157,25 @@ export const LatencyComparisonChart: React.FC<LatencyComparisonChartProps> = ({
                 )}
 
                 <text
-                  x={10}
+                  x={8}
                   y={y0 + 18}
                   fill={row.isActive ? "#38BDF8" : "#E2E8F0"}
-                  fontSize="11"
+                  fontSize="11.5"
                   fontWeight={row.isActive ? "700" : "600"}
                   fontFamily="JetBrains Mono, monospace"
                 >
                   {row.originId} -&gt; {row.destinationId}
                 </text>
                 <text
-                  x={10}
-                  y={y0 + 32}
-                  fill="#64748b"
-                  fontSize="9.5"
+                  x={8}
+                  y={y0 + 33}
+                  fill="#94a3b8"
+                  fontSize="10"
                   fontFamily="JetBrains Mono, monospace"
                 >
                   {Math.round(row.data.greatCircleKm).toLocaleString()} km
                 </text>
 
-                {/* LEO Bar */}
                 <rect
                   x={leftLabelW}
                   y={y0 + 8}
@@ -189,37 +187,35 @@ export const LatencyComparisonChart: React.FC<LatencyComparisonChartProps> = ({
                   x={leftLabelW + leoW + 5}
                   y={y0 + 17}
                   fill={leoWins ? "#34D399" : "#38BDF8"}
-                  fontSize="10"
+                  fontSize="10.5"
                   fontFamily="JetBrains Mono, monospace"
                 >
                   {row.data.leoRttMs.toFixed(1)}
                 </text>
 
-                {/* Subsea Fiber Bar */}
                 <rect
                   x={leftLabelW}
                   y={y0 + 23}
                   width={fiberW}
                   height={10}
                   fill="#FBBF24"
-                  fillOpacity={0.75}
+                  fillOpacity={0.78}
                 />
                 <text
                   x={leftLabelW + fiberW + 5}
-                  y={y0 + 31}
+                  y={y0 + 32}
                   fill="#FBBF24"
-                  fontSize="10"
+                  fontSize="10.5"
                   fontFamily="JetBrains Mono, monospace"
                 >
                   {row.data.fiberRttMs.toFixed(1)}
                 </text>
 
-                {/* Delta Callout */}
                 <text
-                  x={svgWidth - 10}
+                  x={svgWidth - 8}
                   y={y0 + 19}
                   fill={leoWins ? "#34D399" : "#FB7185"}
-                  fontSize="10.5"
+                  fontSize="11"
                   fontWeight="700"
                   fontFamily="JetBrains Mono, monospace"
                   textAnchor="end"
@@ -227,14 +223,14 @@ export const LatencyComparisonChart: React.FC<LatencyComparisonChartProps> = ({
                   {leoWins ? `-${delta.toFixed(1)} ms` : `+${Math.abs(delta).toFixed(1)} ms`}
                 </text>
                 <text
-                  x={svgWidth - 10}
-                  y={y0 + 32}
-                  fill="#64748b"
+                  x={svgWidth - 8}
+                  y={y0 + 33}
+                  fill="#94a3b8"
                   fontSize="9.5"
                   fontFamily="JetBrains Mono, monospace"
                   textAnchor="end"
                 >
-                  {leoWins ? `LEO -${row.data.speedupPct.toFixed(0)}%` : "FIBER SHORT-HAUL"}
+                  {leoWins ? `LEO -${row.data.speedupPct.toFixed(0)}%` : "SHORT-HAUL"}
                 </text>
               </g>
             );

@@ -2,13 +2,17 @@ import React, { useMemo, useState } from "react";
 import {
   ConjunctionAvoidanceResult,
   ConstellationState,
+  MissionRiskDossier,
   generateTleCatalog,
 } from "../engines/orbitalEngine";
+import { MissionCopy } from "../i18n";
 
 interface TelemetryExportPanelProps {
+  t: MissionCopy;
   constellation: ConstellationState;
   assessment: ConjunctionAvoidanceResult;
   burnExecuted: boolean;
+  dossier: MissionRiskDossier;
 }
 
 function downloadTextFile(filename: string, content: string, mimeType: string) {
@@ -24,9 +28,11 @@ function downloadTextFile(filename: string, content: string, mimeType: string) {
 }
 
 export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
+  t,
   constellation,
   assessment,
   burnExecuted,
+  dossier,
 }) => {
   const [planeFilter, setPlaneFilter] = useState<string>("ALL");
   const [copiedBanner, setCopiedBanner] = useState<string | null>(null);
@@ -53,6 +59,8 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
     );
   }, [assessment, burnExecuted]);
 
+  const dossierPayload = useMemo(() => JSON.stringify(dossier, null, 2), [dossier]);
+
   const tleCatalog = useMemo(() => generateTleCatalog(constellation), [constellation]);
 
   const filteredTle = useMemo(() => {
@@ -69,15 +77,15 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
   const handleCopy = async (label: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
-      setCopiedBanner(`${label} COPIED TO CLIPBOARD`);
+      setCopiedBanner(`${label} ${t.copiedSuffix}`);
     } catch {
-      setCopiedBanner(`${label} READY — USE DOWNLOAD BUTTON`);
+      setCopiedBanner(`${label} ${t.readyDownloadSuffix}`);
     }
     window.setTimeout(() => setCopiedBanner(null), 2400);
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
       {copiedBanner && (
         <div
           className="status-pill nominal"
@@ -88,10 +96,44 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
         </div>
       )}
 
+      {/* Unified v2.0 Mission Risk Dossier Quick Export */}
+      <div className="panel">
+        <div className="panel-header">
+          <span className="panel-title">{t.dossierQuickExportTitle}</span>
+          <span className="panel-subtitle">{t.dossierQuickExportSub}</span>
+        </div>
+        <div className="panel-body">
+          <div className="export-actions">
+            <button
+              type="button"
+              className="action-btn secondary"
+              style={{ flex: 1 }}
+              onClick={() => handleCopy("MISSION RISK DOSSIER", dossierPayload)}
+            >
+              {t.copyDossier}
+            </button>
+            <button
+              type="button"
+              className="action-btn"
+              style={{ flex: 1.3, padding: "9px 12px", fontSize: "11px" }}
+              onClick={() =>
+                downloadTextFile(
+                  `helios-mission-risk-dossier-${Math.round(constellation.altitudeKm)}km.json`,
+                  dossierPayload,
+                  "application/json"
+                )
+              }
+            >
+              {t.exportDossierBtn}
+            </button>
+          </div>
+        </div>
+      </div>
+
       {/* CCSDS CDM Export Card */}
       <div className="panel">
         <div className="panel-header">
-          <span className="panel-title">CCSDS 508.0-B-1 CONJUNCTION DATA MESSAGE (CDM JSON)</span>
+          <span className="panel-title">{t.cdmCardTitle}</span>
           <span className="panel-subtitle">{assessment.ccsdsCdm.MESSAGE_ID}</span>
         </div>
         <div className="panel-body">
@@ -102,7 +144,7 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
               style={{ flex: 1 }}
               onClick={() => handleCopy("CCSDS CDM JSON", cdmPayload)}
             >
-              COPY CDM JSON
+              {t.copyCdmJson}
             </button>
             <button
               type="button"
@@ -116,10 +158,12 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
                 )
               }
             >
-              DOWNLOAD .CDM.JSON
+              {t.downloadCdm}
             </button>
           </div>
-          <pre className="code-pre">{cdmPayload}</pre>
+          <pre className="code-pre" style={{ maxHeight: "230px" }}>
+            {cdmPayload}
+          </pre>
         </div>
       </div>
 
@@ -127,16 +171,18 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
       <div className="panel">
         <div className="panel-header">
           <span className="panel-title">
-            NORAD TWO-LINE ELEMENT (TLE) EPHEMERIS CATALOG ({filteredTle.length} OBJECTS)
+            {t.tleCardTitle} ({filteredTle.length})
           </span>
-          <span className="panel-subtitle">MODULO-10 CHECKSUM VERIFIED · 69-CHAR SPEC</span>
+          <span className="panel-subtitle">{t.tleCardSub}</span>
         </div>
         <div className="panel-body">
           <div className="control-grid">
             <div className="field">
               <label className="field-label" htmlFor="tle-plane-filter">
-                <span>ORBITAL PLANE FILTER</span>
-                <span className="field-value">{planeFilter === "ALL" ? "ALL PLANES" : `PLANE ${planeFilter}`}</span>
+                <span>{t.planeFilterLabel}</span>
+                <span className="field-value">
+                  {planeFilter === "ALL" ? t.allPlanes : `${t.planePrefix} ${planeFilter}`}
+                </span>
               </label>
               <select
                 id="tle-plane-filter"
@@ -144,10 +190,13 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
                 value={planeFilter}
                 onChange={(e) => setPlaneFilter(e.target.value)}
               >
-                <option value="ALL">ALL PLANES ({tleCatalog.length} SATS)</option>
+                <option value="ALL">
+                  {t.allPlanes} ({tleCatalog.length} SATS)
+                </option>
                 {Array.from({ length: constellation.numPlanes }, (_, idx) => (
                   <option key={idx} value={String(idx + 1)}>
-                    PLANE {String(idx + 1).padStart(2, "0")} ({constellation.totalSats / constellation.numPlanes} SATS)
+                    {t.planePrefix} {String(idx + 1).padStart(2, "0")} (
+                    {constellation.totalSats / constellation.numPlanes} SATS)
                   </option>
                 ))}
               </select>
@@ -160,7 +209,7 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
                   style={{ flex: 1 }}
                   onClick={() => handleCopy("NORAD TLE CATALOG", tleText)}
                 >
-                  COPY TLE
+                  {t.copyTle}
                 </button>
                 <button
                   type="button"
@@ -174,13 +223,15 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
                     )
                   }
                 >
-                  DOWNLOAD .TLE
+                  {t.downloadTle}
                 </button>
               </div>
             </div>
           </div>
 
-          <pre className="code-pre">{tleText}</pre>
+          <pre className="code-pre" style={{ maxHeight: "230px" }}>
+            {tleText}
+          </pre>
         </div>
       </div>
     </div>

@@ -10,17 +10,21 @@ import {
   Vec3,
   latLonToEci,
 } from "../engines/orbitalEngine";
+import { MissionCopy } from "../i18n";
 
-export type CameraMode = "ORBIT" | "POLAR" | "CONJUNCTION";
+export type CameraMode = "ORBIT" | "POLAR" | "EQUATORIAL" | "CONJUNCTION";
 
 interface OrbitalScene3DProps {
+  t: MissionCopy;
   constellation: ConstellationState;
   routing: RoutingComparison;
   originId: string;
   destinationId: string;
   targetSatId: string;
+  onSelectTargetSat: (satId: string) => void;
   conjunctionRisk: RiskLevel;
   burnExecuted: boolean;
+  kpIndex: number;
   cameraMode: CameraMode;
   onCameraModeChange: (mode: CameraMode) => void;
   showIslMesh: boolean;
@@ -32,7 +36,6 @@ interface OrbitalScene3DProps {
 }
 
 function visualRadiusForAltitude(altitudeKm: number): number {
-  // Subtle visual lift so 550 km LEO shell & Hohmann burns read crisply over the 1.0-unit Earth globe
   const clamped = Math.max(200, Math.min(2000, altitudeKm));
   return 1.0 + 0.14 + ((clamped - 200) / 1800) * 0.22;
 }
@@ -48,7 +51,6 @@ function eciToScene(
       ? 1.008
       : visualRadiusForAltitude(altitudeKm) + extraVisualLift;
   const scale = targetR / mag;
-  // Right-handed mapping: ECI (x, y, z) -> Three.js (x, z, -y) where +Y is North Pole
   return new THREE.Vector3(eci[0] * scale, eci[2] * scale, -eci[1] * scale);
 }
 
@@ -77,7 +79,10 @@ function buildCircleLoop(
   return new THREE.BufferGeometry().setFromPoints(pts);
 }
 
-function buildEarthGraticule(): THREE.Group {
+function buildEarthGraticule(): {
+  group: THREE.Group;
+  materials: THREE.Material[];
+} {
   const group = new THREE.Group();
   const baseMat = new THREE.LineBasicMaterial({
     color: 0x1d3b5c,
@@ -90,7 +95,6 @@ function buildEarthGraticule(): THREE.Group {
     opacity: 0.34,
   });
 
-  // Latitude rings (-60 to +60 every 30 deg)
   for (let lat = -60; lat <= 60; lat += 30) {
     const latR = (lat * Math.PI) / 180;
     const r = 1.003 * Math.cos(latR);
@@ -104,7 +108,6 @@ function buildEarthGraticule(): THREE.Group {
     group.add(new THREE.Line(geo, lat === 0 ? equatorMat : baseMat));
   }
 
-  // Longitude meridians every 30 deg
   for (let lon = 0; lon < 180; lon += 30) {
     const lonR = (lon * Math.PI) / 180;
     const pts: THREE.Vector3[] = [];
@@ -118,7 +121,7 @@ function buildEarthGraticule(): THREE.Group {
     const geo = new THREE.BufferGeometry().setFromPoints(pts);
     group.add(new THREE.Line(geo, baseMat));
   }
-  return group;
+  return { group, materials: [baseMat, equatorMat] };
 }
 
 function buildGeodesicSurfaceArc(
@@ -148,13 +151,16 @@ function buildGeodesicSurfaceArc(
 }
 
 export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
+  t,
   constellation,
   routing,
   originId,
   destinationId,
   targetSatId,
+  onSelectTargetSat,
   conjunctionRisk,
   burnExecuted,
+  kpIndex,
   cameraMode,
   onCameraModeChange,
   showIslMesh,
@@ -166,16 +172,18 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [webglUnavailable, setWebglUnavailable] = useState(false);
+  const [inspectedSatId, setInspectedSatId] = useState<string | null>(null);
 
-  // Live reactive ref so WebGL animation loop never restarts on prop updates
   const liveStateRef = useRef({
     constellation,
     routing,
     originId,
     destinationId,
     targetSatId,
+    inspectedSatId,
     conjunctionRisk,
     burnExecuted,
+    kpIndex,
     cameraMode,
     showIslMesh,
     showDebrisShell,
@@ -186,8 +194,10 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
     originId,
     destinationId,
     targetSatId,
+    inspectedSatId,
     conjunctionRisk,
     burnExecuted,
+    kpIndex,
     cameraMode,
     showIslMesh,
     showDebrisShell,
@@ -210,17 +220,17 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
     }
 
     const width = container.clientWidth || 760;
-    const height = container.clientHeight || 540;
+    const height = container.clientHeight || 520;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(width, height);
-    container.innerHTML = "";
-    container.appendChild(renderer.domElement);
+    // Strict zero-innerHTML DOM mount
+    container.replaceChildren(renderer.domElement);
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(42, width / height, 0.05, 100);
 
     // Lighting
-    const ambient = new THREE.AmbientLight(0x88b8e6, 0.8);
+    const ambient = new THREE.AmbientLight(0x88b8e6, 0.85);
     scene.add(ambient);
     const sun = new THREE.DirectionalLight(0xe0f2fe, 1.35);
     sun.position.set(6, 3.5, 5);
@@ -229,11 +239,10 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
     rimLight.position.set(-5, -2, -4);
     scene.add(rimLight);
 
-    // Starfield
+    // Deterministic Starfield
     const starCount = 850;
     const starPositions = new Float32Array(starCount * 3);
     for (let i = 0; i < starCount; i++) {
-      // Deterministic Halton-like distribution
       const u = ((i * 2654435761) % 10000) / 10000;
       const v = ((i * 2246822519) % 10000) / 10000;
       const theta = u * Math.PI * 2;
@@ -253,19 +262,19 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
     });
     scene.add(new THREE.Points(starGeo, starMat));
 
-    // Earth Obsidian Core + Graticule + Atmosphere Fresnel Rim
+    // Earth Obsidian Core + Graticule + Dynamic Geomagnetic Atmosphere Fresnel Rim
     const earthGroup = new THREE.Group();
-    const earthSphere = new THREE.Mesh(
-      new THREE.SphereGeometry(1.0, 48, 36),
-      new THREE.MeshPhongMaterial({
-        color: 0x071429,
-        emissive: 0x040b18,
-        specular: 0x1d4ed8,
-        shininess: 14,
-      })
-    );
+    const earthGeo = new THREE.SphereGeometry(1.0, 48, 36);
+    const earthMat = new THREE.MeshPhongMaterial({
+      color: 0x071429,
+      emissive: 0x040b18,
+      specular: 0x1d4ed8,
+      shininess: 14,
+    });
+    const earthSphere = new THREE.Mesh(earthGeo, earthMat);
     earthGroup.add(earthSphere);
-    earthGroup.add(buildEarthGraticule());
+    const { group: graticuleGroup, materials: graticuleMaterials } = buildEarthGraticule();
+    earthGroup.add(graticuleGroup);
     scene.add(earthGroup);
 
     const atmosphereMat = new THREE.ShaderMaterial({
@@ -275,6 +284,7 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
       depthWrite: false,
       uniforms: {
         uColor: { value: new THREE.Color(0x38bdf8) },
+        uIntensity: { value: 0.72 },
       },
       vertexShader: `
         varying vec3 vNormal;
@@ -288,21 +298,20 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
       `,
       fragmentShader: `
         uniform vec3 uColor;
+        uniform float uIntensity;
         varying vec3 vNormal;
         varying vec3 vViewDir;
         void main() {
-          float rim = pow(clamp(0.72 - dot(vNormal, vViewDir), 0.0, 1.0), 2.4);
-          gl_FragColor = vec4(uColor, rim * 0.72);
+          float rim = pow(clamp(0.74 - dot(vNormal, vViewDir), 0.0, 1.0), 2.3);
+          gl_FragColor = vec4(uColor, rim * uIntensity);
         }
       `,
     });
-    const atmosphereMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(1.065, 48, 36),
-      atmosphereMat
-    );
+    const atmosphereGeo = new THREE.SphereGeometry(1.068, 48, 36);
+    const atmosphereMesh = new THREE.Mesh(atmosphereGeo, atmosphereMat);
     scene.add(atmosphereMesh);
 
-    // Dynamic Groups
+    // Dynamic Scene Groups
     const orbitRingsGroup = new THREE.Group();
     const satellitesGroup = new THREE.Group();
     const islMeshGroup = new THREE.Group();
@@ -321,59 +330,81 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
     scene.add(stationsGroup);
     scene.add(debrisGroup);
 
+    // Pre-allocated shared materials (zero per-frame material allocation!)
+    const ringMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.14 });
+    const debrisBeltMat = new THREE.LineBasicMaterial({ color: 0xfb7185, transparent: true, opacity: 0.18 });
+    const raisedRingMat = new THREE.LineBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.68 });
+    const islMeshMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.14 });
+    const routeLineMat = new THREE.LineBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.98 });
+    const tubeUplinkMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.92 });
+    const tubeIslMat = new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.92 });
+    const fiberDashMat = new THREE.LineDashedMaterial({
+      color: 0xfbbf24,
+      dashSize: 0.04,
+      gapSize: 0.025,
+      transparent: true,
+      opacity: 0.76,
+    });
+
     // Conjunction Alarm Sphere + Incoming Threat Vector + Thruster Plume
     const alarmGroup = new THREE.Group();
-    const alarmCore = new THREE.Mesh(
-      new THREE.SphereGeometry(0.068, 20, 16),
-      new THREE.MeshBasicMaterial({
-        color: 0xfb7185,
-        transparent: true,
-        opacity: 0.24,
-        depthWrite: false,
-      })
-    );
-    const alarmWire = new THREE.Mesh(
-      new THREE.SphereGeometry(0.088, 16, 12),
-      new THREE.MeshBasicMaterial({
-        color: 0xfb7185,
-        wireframe: true,
-        transparent: true,
-        opacity: 0.72,
-      })
-    );
-    const thrusterGlow = new THREE.Mesh(
-      new THREE.SphereGeometry(0.032, 12, 10),
-      new THREE.MeshBasicMaterial({
-        color: 0xfbbf24,
-        transparent: true,
-        opacity: 0.0,
-      })
-    );
+    const alarmCoreGeo = new THREE.SphereGeometry(0.068, 20, 16);
+    const alarmCoreMat = new THREE.MeshBasicMaterial({
+      color: 0xfb7185,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+    });
+    const alarmWireGeo = new THREE.SphereGeometry(0.088, 16, 12);
+    const alarmWireMat = new THREE.MeshBasicMaterial({
+      color: 0xfb7185,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.72,
+    });
+    const thrusterGeo = new THREE.SphereGeometry(0.032, 12, 10);
+    const thrusterMat = new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.0,
+    });
+    const alarmCore = new THREE.Mesh(alarmCoreGeo, alarmCoreMat);
+    const alarmWire = new THREE.Mesh(alarmWireGeo, alarmWireMat);
+    const thrusterGlow = new THREE.Mesh(thrusterGeo, thrusterMat);
     alarmGroup.add(alarmCore, alarmWire, thrusterGlow);
     scene.add(alarmGroup);
 
+    // Raycast selection reticle for inspected satellite
+    const inspectRingGeo = new THREE.RingGeometry(0.036, 0.046, 24);
+    const inspectRingMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.92,
+    });
+    const inspectReticle = new THREE.Mesh(inspectRingGeo, inspectRingMat);
+    inspectReticle.visible = false;
+    scene.add(inspectReticle);
+
     // Threat debris marker + intercept line
-    const threatDebrisMesh = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.022, 0),
-      new THREE.MeshBasicMaterial({ color: 0xfb7185 })
-    );
+    const threatDebrisGeo = new THREE.OctahedronGeometry(0.022, 0);
+    const threatDebrisMat = new THREE.MeshBasicMaterial({ color: 0xfb7185 });
+    const threatDebrisMesh = new THREE.Mesh(threatDebrisGeo, threatDebrisMat);
     scene.add(threatDebrisMesh);
 
     const threatVectorGeo = new THREE.BufferGeometry().setFromPoints([
       new THREE.Vector3(),
       new THREE.Vector3(),
     ]);
-    const threatVectorLine = new THREE.Line(
-      threatVectorGeo,
-      new THREE.LineBasicMaterial({
-        color: 0xfb7185,
-        transparent: true,
-        opacity: 0.85,
-      })
-    );
+    const threatVectorMat = new THREE.LineBasicMaterial({
+      color: 0xfb7185,
+      transparent: true,
+      opacity: 0.85,
+    });
+    const threatVectorLine = new THREE.Line(threatVectorGeo, threatVectorMat);
     scene.add(threatVectorLine);
 
-    // Photon pulse beads streaming along active Optical ISL laser route
+    // Photon pulse beads streaming along active Optical ISL route
     const pulseCount = 8;
     const pulseBeads: THREE.Mesh[] = [];
     const pulseGeo = new THREE.SphereGeometry(0.017, 10, 10);
@@ -385,13 +416,14 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
     }
 
     // Reusable geometries & materials for satellites, stations, debris
-    const satGeo = new THREE.OctahedronGeometry(0.016, 0);
+    const satGeo = new THREE.OctahedronGeometry(0.018, 0);
     const satMatNominal = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
     const satMatRoute = new THREE.MeshBasicMaterial({ color: 0x34d399 });
     const satMatAlert = new THREE.MeshBasicMaterial({ color: 0xfb7185 });
     const satMatSafe = new THREE.MeshBasicMaterial({ color: 0x34d399 });
+    const satMatInspected = new THREE.MeshBasicMaterial({ color: 0xe0f2fe });
 
-    const stationGeo = new THREE.SphereGeometry(0.019, 12, 10);
+    const stationGeo = new THREE.SphereGeometry(0.02, 12, 10);
     const stationMatBase = new THREE.MeshBasicMaterial({ color: 0x94a3b8 });
     const stationMatOrigin = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
     const stationMatDest = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
@@ -403,24 +435,31 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
       opacity: 0.88,
     });
 
-    // Camera spherical controls (manual drag + smooth preset transitions)
     const camSpherical = {
       theta: 0.65,
       phi: 1.12,
-      radius: 3.15,
+      radius: 3.05,
       targetTheta: 0.65,
       targetPhi: 1.12,
-      targetRadius: 3.15,
+      targetRadius: 3.05,
       lookAt: new THREE.Vector3(0, 0, 0),
       targetLookAt: new THREE.Vector3(0, 0, 0),
       isDragging: false,
+      downX: 0,
+      downY: 0,
       lastX: 0,
       lastY: 0,
       lastMode: liveStateRef.current.cameraMode as CameraMode,
     };
 
+    const raycaster = new THREE.Raycaster();
+    const pointerNdc = new THREE.Vector2();
+    let satMeshes: THREE.Mesh[] = [];
+
     const onPointerDown = (e: PointerEvent) => {
       camSpherical.isDragging = true;
+      camSpherical.downX = e.clientX;
+      camSpherical.downY = e.clientY;
       camSpherical.lastX = e.clientX;
       camSpherical.lastY = e.clientY;
     };
@@ -436,8 +475,30 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
         Math.min(Math.PI - 0.15, camSpherical.targetPhi - dy * 0.0065)
       );
     };
-    const onPointerUp = () => {
+    const onPointerUp = (e: PointerEvent) => {
+      if (!camSpherical.isDragging) return;
       camSpherical.isDragging = false;
+      const moveDist = Math.hypot(e.clientX - camSpherical.downX, e.clientY - camSpherical.downY);
+      if (moveDist < 5 && satMeshes.length > 0) {
+        const rect = renderer.domElement.getBoundingClientRect();
+        if (
+          e.clientX >= rect.left &&
+          e.clientX <= rect.right &&
+          e.clientY >= rect.top &&
+          e.clientY <= rect.bottom
+        ) {
+          pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+          pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+          raycaster.setFromCamera(pointerNdc, camera);
+          const hits = raycaster.intersectObjects(satMeshes, false);
+          if (hits.length > 0) {
+            const hitSatId = hits[0].object.userData?.satId as string | undefined;
+            if (hitSatId) {
+              setInspectedSatId(hitSatId);
+            }
+          }
+        }
+      }
     };
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
@@ -455,41 +516,41 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
     const onResize = () => {
       if (!container) return;
       const w = container.clientWidth || 760;
-      const h = container.clientHeight || 540;
+      const h = container.clientHeight || 520;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
     };
     window.addEventListener("resize", onResize);
 
-    // Track structural key to avoid recreating static orbit rings every frame
     let lastRingsKey = "";
-    let satMeshes: THREE.Mesh[] = [];
-    let stationMeshes: Map<string, THREE.Mesh> = new Map();
+    const stationMeshes = new Map<string, THREE.Mesh>();
     let debrisMeshes: THREE.Mesh[] = [];
 
-    // Initialize 7 station meshes once
     STATION_LIST.forEach((st) => {
       const m = new THREE.Mesh(stationGeo, stationMatBase);
       stationsGroup.add(m);
       stationMeshes.set(st.id, m);
     });
 
-    // Smooth burn lift animation progress [0..1]
     let burnAnim = liveStateRef.current.burnExecuted ? 1.0 : 0.0;
     let routeWaypoints: THREE.Vector3[] = [];
     let rafId = 0;
     const clock = new THREE.Clock();
 
-    const clearGroupLines = (group: THREE.Group) => {
+    const clearGroupGeometries = (group: THREE.Group) => {
       while (group.children.length > 0) {
         const child = group.children[0];
         group.remove(child);
-        if ((child as THREE.Line).geometry) {
-          (child as THREE.Line).geometry.dispose();
-        }
+        const geo = (child as THREE.Mesh | THREE.Line).geometry;
+        if (geo) geo.dispose();
       }
     };
+
+    const stormColorNominal = new THREE.Color(0x38bdf8);
+    const stormColorMinor = new THREE.Color(0x2dd4bf);
+    const stormColorSevere = new THREE.Color(0xfb7185);
+    const tempAtmosphereColor = new THREE.Color(0x38bdf8);
 
     const animate = () => {
       rafId = requestAnimationFrame(animate);
@@ -498,68 +559,63 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
       const st = liveStateRef.current;
       const { constellation: c, routing: route } = st;
 
-      // Smooth burn progress interpolation (physical orbital raise animation!)
       const targetBurn = st.burnExecuted ? 1.0 : 0.0;
       burnAnim += (targetBurn - burnAnim) * Math.min(1, dt * 2.8);
       if (Math.abs(targetBurn - burnAnim) < 0.002) burnAnim = targetBurn;
 
-      // Rotate Earth graticule with sidereal rotation
+      // Dynamic geomagnetic storm atmosphere glow feedback (responds to Tab 04 Kp index!)
+      if (st.kpIndex >= 7) {
+        const tStorm = Math.min(1, (st.kpIndex - 7) / 2);
+        tempAtmosphereColor.copy(stormColorMinor).lerp(stormColorSevere, 0.5 + 0.5 * tStorm);
+        atmosphereMat.uniforms.uColor.value.copy(tempAtmosphereColor);
+        atmosphereMat.uniforms.uIntensity.value = 0.88 + 0.14 * Math.sin(elapsed * 3.4);
+      } else if (st.kpIndex >= 5) {
+        tempAtmosphereColor.copy(stormColorNominal).lerp(stormColorMinor, (st.kpIndex - 5) / 2);
+        atmosphereMat.uniforms.uColor.value.copy(tempAtmosphereColor);
+        atmosphereMat.uniforms.uIntensity.value = 0.8;
+      } else {
+        atmosphereMat.uniforms.uColor.value.copy(stormColorNominal);
+        atmosphereMat.uniforms.uIntensity.value = 0.72;
+      }
+
       earthGroup.rotation.y = EARTH_OMEGA_RAD_S * c.epochSeconds;
 
-      // Rebuild orbital plane rings + debris shell belt when geometry params change
       const ringsKey = `${c.numPlanes}:${c.inclinationDeg}:${c.altitudeKm}:${st.targetSatId}:${st.burnExecuted ? 1 : 0}`;
       if (ringsKey !== lastRingsKey) {
         lastRingsKey = ringsKey;
-        clearGroupLines(orbitRingsGroup);
-        clearGroupLines(avoidanceOrbitGroup);
+        clearGroupGeometries(orbitRingsGroup);
+        clearGroupGeometries(avoidanceOrbitGroup);
         const shellR = visualRadiusForAltitude(c.altitudeKm);
-        const ringMat = new THREE.LineBasicMaterial({
-          color: 0x38bdf8,
-          transparent: true,
-          opacity: 0.14,
-        });
         for (let p = 0; p < c.numPlanes; p++) {
           const raanDeg = (360 * p) / c.numPlanes;
           const geo = buildCircleLoop(shellR, c.inclinationDeg, raanDeg, 96);
           orbitRingsGroup.add(new THREE.Line(geo, ringMat));
         }
 
-        // Kessler debris shell reference rings
-        const debrisBeltMat = new THREE.LineBasicMaterial({
-          color: 0xfb7185,
-          transparent: true,
-          opacity: 0.18,
-        });
         const belt1 = buildCircleLoop(shellR + 0.01, 82.5, 18.0, 96);
         const belt2 = buildCircleLoop(shellR + 0.015, 98.8, 112.0, 96);
         orbitRingsGroup.add(new THREE.Line(belt1, debrisBeltMat));
         orbitRingsGroup.add(new THREE.Line(belt2, debrisBeltMat));
 
-        // Raised avoidance orbit ring for maneuvered satellite
         const targetSat = c.satellites.find((s) => s.satId === st.targetSatId);
         if (targetSat && st.burnExecuted) {
-          const raisedMat = new THREE.LineBasicMaterial({
-            color: 0x34d399,
-            transparent: true,
-            opacity: 0.65,
-          });
           const raisedGeo = buildCircleLoop(
             shellR + 0.085,
             targetSat.inclinationDeg,
             targetSat.raanDeg,
             96
           );
-          avoidanceOrbitGroup.add(new THREE.Line(raisedGeo, raisedMat));
+          avoidanceOrbitGroup.add(new THREE.Line(raisedGeo, raisedRingMat));
         }
       }
 
-      // Sync satellite mesh pool
       if (satMeshes.length !== c.satellites.length) {
         while (satellitesGroup.children.length > 0) {
           satellitesGroup.remove(satellitesGroup.children[0]);
         }
-        satMeshes = c.satellites.map(() => {
+        satMeshes = c.satellites.map((sat) => {
           const m = new THREE.Mesh(satGeo, satMatNominal);
+          m.userData = { satId: sat.satId };
           satellitesGroup.add(m);
           return m;
         });
@@ -568,20 +624,30 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
       const routeSet = new Set(route.satellitePath);
       const satPosMap = new Map<string, THREE.Vector3>();
       let targetSatPos = new THREE.Vector3(1.18, 0, 0);
+      let inspectedPos: THREE.Vector3 | null = null;
 
       for (let i = 0; i < c.satellites.length; i++) {
         const sat = c.satellites[i];
         const mesh = satMeshes[i];
+        mesh.userData.satId = sat.satId;
         const isTarget = sat.satId === st.targetSatId;
+        const isInspected = sat.satId === st.inspectedSatId;
         const extraLift = isTarget ? burnAnim * 0.085 : 0.0;
         const pos = eciToScene(sat.eciKm, c.altitudeKm, extraLift);
         mesh.position.copy(pos);
         satPosMap.set(sat.satId, pos);
 
+        if (isInspected) {
+          inspectedPos = pos.clone();
+        }
+
         if (isTarget) {
           targetSatPos = pos.clone();
           mesh.material = st.burnExecuted ? satMatSafe : satMatAlert;
           mesh.scale.setScalar(1.65);
+        } else if (isInspected) {
+          mesh.material = satMatInspected;
+          mesh.scale.setScalar(1.6);
         } else if (routeSet.has(sat.satId)) {
           mesh.material = satMatRoute;
           mesh.scale.setScalar(1.42);
@@ -591,7 +657,14 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
         }
       }
 
-      // Update Ground Station beacons
+      if (inspectedPos) {
+        inspectReticle.visible = true;
+        inspectReticle.position.copy(inspectedPos);
+        inspectReticle.lookAt(camera.position);
+      } else {
+        inspectReticle.visible = false;
+      }
+
       const stationPosMap = new Map<string, THREE.Vector3>();
       for (const station of STATION_LIST) {
         const eci = latLonToEci(station.latDeg, station.lonDeg, 0, c.epochSeconds);
@@ -611,7 +684,6 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
         }
       }
 
-      // Update Debris Cloud
       debrisGroup.visible = st.showDebrisShell;
       if (debrisMeshes.length !== c.debris.length) {
         while (debrisGroup.children.length > 0) {
@@ -631,7 +703,6 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
         debrisMeshes[i].rotation.y += dt * 1.1;
       }
 
-      // Update Pulsing Conjunction Alarm Sphere & Approaching Debris Vector
       alarmGroup.position.copy(targetSatPos);
       const isAlertActive = !st.burnExecuted && st.conjunctionRisk !== "NOMINAL";
       const alarmColor = st.burnExecuted
@@ -639,22 +710,22 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
         : st.conjunctionRisk === "AMBER"
           ? 0xfbbf24
           : 0xfb7185;
-      (alarmCore.material as THREE.MeshBasicMaterial).color.setHex(alarmColor);
-      (alarmWire.material as THREE.MeshBasicMaterial).color.setHex(alarmColor);
+      alarmCoreMat.color.setHex(alarmColor);
+      alarmWireMat.color.setHex(alarmColor);
 
-      const pulse = isAlertActive ? 1.0 + 0.24 * Math.sin(elapsed * 5.2) : 0.78 + 0.05 * Math.sin(elapsed * 2.0);
+      const pulse = isAlertActive
+        ? 1.0 + 0.24 * Math.sin(elapsed * 5.2)
+        : 0.78 + 0.05 * Math.sin(elapsed * 2.0);
       alarmGroup.scale.setScalar(pulse);
       alarmWire.rotation.y += dt * (isAlertActive ? 1.4 : 0.4);
       alarmWire.rotation.x += dt * 0.45;
-      (alarmCore.material as THREE.MeshBasicMaterial).opacity = isAlertActive ? 0.24 : 0.12;
-      (alarmWire.material as THREE.MeshBasicMaterial).opacity = isAlertActive ? 0.8 : 0.45;
+      alarmCoreMat.opacity = isAlertActive ? 0.24 : 0.12;
+      alarmWireMat.opacity = isAlertActive ? 0.8 : 0.45;
 
-      // Brief thruster glow during mid-burn transition
       const burnVelocityGlow = Math.sin(burnAnim * Math.PI);
-      (thrusterGlow.material as THREE.MeshBasicMaterial).opacity = burnVelocityGlow * 0.9;
+      thrusterMat.opacity = burnVelocityGlow * 0.9;
       thrusterGlow.scale.setScalar(1.0 + burnVelocityGlow * 1.4);
 
-      // Position incoming debris object on nominal shell near threatened sat (showing real separation once lifted!)
       const nominalTargetSat = c.satellites.find((s) => s.satId === st.targetSatId);
       const nominalShellPos = nominalTargetSat
         ? eciToScene(nominalTargetSat.eciKm, c.altitudeKm, 0.0)
@@ -670,13 +741,10 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
       tvAttr.setXYZ(0, threatPos.x, threatPos.y, threatPos.z);
       tvAttr.setXYZ(1, targetSatPos.x, targetSatPos.y, targetSatPos.z);
       tvAttr.needsUpdate = true;
-      (threatVectorLine.material as THREE.LineBasicMaterial).color.setHex(
-        st.burnExecuted ? 0x34d399 : 0xfb7185
-      );
-      (threatVectorLine.material as THREE.LineBasicMaterial).opacity = st.burnExecuted ? 0.42 : 0.9;
+      threatVectorMat.color.setHex(st.burnExecuted ? 0x34d399 : 0xfb7185);
+      threatVectorMat.opacity = st.burnExecuted ? 0.42 : 0.9;
 
-      // Update Optional Ambient ISL Mesh
-      clearGroupLines(islMeshGroup);
+      clearGroupGeometries(islMeshGroup);
       if (st.showIslMesh) {
         const positions: number[] = [];
         for (const link of c.islLinks) {
@@ -688,20 +756,11 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
         }
         const meshGeo = new THREE.BufferGeometry();
         meshGeo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-        const meshLines = new THREE.LineSegments(
-          meshGeo,
-          new THREE.LineBasicMaterial({
-            color: 0x38bdf8,
-            transparent: true,
-            opacity: 0.14,
-          })
-        );
-        islMeshGroup.add(meshLines);
+        islMeshGroup.add(new THREE.LineSegments(meshGeo, islMeshMat));
       }
 
-      // Update Active Glowing Emerald Optical ISL Route + Geodesic Fiber Arc
-      clearGroupLines(activeRouteGroup);
-      clearGroupLines(fiberArcGroup);
+      clearGroupGeometries(activeRouteGroup);
+      clearGroupGeometries(fiberArcGroup);
       const origPos = stationPosMap.get(st.originId);
       const destPos = stationPosMap.get(st.destinationId);
 
@@ -715,47 +774,23 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
         routeWaypoints.push(destPos.clone());
 
         const routeGeo = new THREE.BufferGeometry().setFromPoints(routeWaypoints);
-        const routeLine = new THREE.Line(
-          routeGeo,
-          new THREE.LineBasicMaterial({
-            color: 0x34d399,
-            transparent: true,
-            opacity: 0.98,
-          })
-        );
-        activeRouteGroup.add(routeLine);
+        activeRouteGroup.add(new THREE.Line(routeGeo, routeLineMat));
 
-        // Glowing tube segments for bold optical laser visibility
         for (let k = 0; k < routeWaypoints.length - 1; k++) {
           const a = routeWaypoints[k];
           const b = routeWaypoints[k + 1];
           const curve = new THREE.LineCurve3(a, b);
           const tubeGeo = new THREE.TubeGeometry(curve, 1, 0.0065, 6, false);
-          const tubeMat = new THREE.MeshBasicMaterial({
-            color: k === 0 || k === routeWaypoints.length - 2 ? 0x38bdf8 : 0x34d399,
-            transparent: true,
-            opacity: 0.92,
-          });
-          activeRouteGroup.add(new THREE.Mesh(tubeGeo, tubeMat));
+          const mat = k === 0 || k === routeWaypoints.length - 2 ? tubeUplinkMat : tubeIslMat;
+          activeRouteGroup.add(new THREE.Mesh(tubeGeo, mat));
         }
 
-        // Subsea fiber surface geodesic arc (Solar Gold reference)
         const fiberGeo = buildGeodesicSurfaceArc(origPos, destPos, 64);
-        const fiberLine = new THREE.Line(
-          fiberGeo,
-          new THREE.LineDashedMaterial({
-            color: 0xfbbf24,
-            dashSize: 0.04,
-            gapSize: 0.025,
-            transparent: true,
-            opacity: 0.72,
-          })
-        );
+        const fiberLine = new THREE.Line(fiberGeo, fiberDashMat);
         fiberLine.computeLineDistances();
         fiberArcGroup.add(fiberLine);
       }
 
-      // Animate photon pulse beads along active optical ISL path
       if (routeWaypoints.length >= 2) {
         const segLengths: number[] = [];
         let totalLen = 0;
@@ -771,7 +806,9 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
           for (let k = 0; k < segLengths.length; k++) {
             if (acc + segLengths[k] >= frac || k === segLengths.length - 1) {
               const localT = segLengths[k] > 0 ? (frac - acc) / segLengths[k] : 0;
-              pos = routeWaypoints[k].clone().lerp(routeWaypoints[k + 1], Math.min(1, Math.max(0, localT)));
+              pos = routeWaypoints[k]
+                .clone()
+                .lerp(routeWaypoints[k + 1], Math.min(1, Math.max(0, localT)));
               break;
             }
             acc += segLengths[k];
@@ -781,16 +818,19 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
         }
       }
 
-      // Camera mode transition targets
       if (camSpherical.lastMode !== st.cameraMode) {
         camSpherical.lastMode = st.cameraMode;
         if (st.cameraMode === "ORBIT") {
           camSpherical.targetPhi = 1.12;
-          camSpherical.targetRadius = 3.15;
+          camSpherical.targetRadius = 3.05;
           camSpherical.targetLookAt.set(0, 0, 0);
         } else if (st.cameraMode === "POLAR") {
           camSpherical.targetPhi = 0.22;
-          camSpherical.targetRadius = 3.3;
+          camSpherical.targetRadius = 3.2;
+          camSpherical.targetLookAt.set(0, 0, 0);
+        } else if (st.cameraMode === "EQUATORIAL") {
+          camSpherical.targetPhi = Math.PI / 2;
+          camSpherical.targetRadius = 2.95;
           camSpherical.targetLookAt.set(0, 0, 0);
         } else if (st.cameraMode === "CONJUNCTION") {
           camSpherical.targetRadius = 1.15;
@@ -798,7 +838,6 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
       }
 
       if (st.cameraMode === "CONJUNCTION") {
-        // Track the threatened satellite smoothly from slightly outside its orbital plane
         const dir = targetSatPos.clone().normalize();
         const desiredCam = targetSatPos
           .clone()
@@ -837,27 +876,128 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
       window.removeEventListener("pointerup", onPointerUp);
       renderer.domElement.removeEventListener("wheel", onWheel);
       window.removeEventListener("resize", onResize);
-      clearGroupLines(orbitRingsGroup);
-      clearGroupLines(avoidanceOrbitGroup);
-      clearGroupLines(islMeshGroup);
-      clearGroupLines(activeRouteGroup);
-      clearGroupLines(fiberArcGroup);
+      clearGroupGeometries(orbitRingsGroup);
+      clearGroupGeometries(avoidanceOrbitGroup);
+      clearGroupGeometries(islMeshGroup);
+      clearGroupGeometries(activeRouteGroup);
+      clearGroupGeometries(fiberArcGroup);
+      clearGroupGeometries(graticuleGroup);
+      starGeo.dispose();
+      starMat.dispose();
+      earthGeo.dispose();
+      earthMat.dispose();
+      atmosphereGeo.dispose();
+      atmosphereMat.dispose();
+      graticuleMaterials.forEach((m) => m.dispose());
+      ringMat.dispose();
+      debrisBeltMat.dispose();
+      raisedRingMat.dispose();
+      islMeshMat.dispose();
+      routeLineMat.dispose();
+      tubeUplinkMat.dispose();
+      tubeIslMat.dispose();
+      fiberDashMat.dispose();
+      alarmCoreGeo.dispose();
+      alarmCoreMat.dispose();
+      alarmWireGeo.dispose();
+      alarmWireMat.dispose();
+      thrusterGeo.dispose();
+      thrusterMat.dispose();
+      inspectRingGeo.dispose();
+      inspectRingMat.dispose();
+      threatDebrisGeo.dispose();
+      threatDebrisMat.dispose();
+      threatVectorGeo.dispose();
+      threatVectorMat.dispose();
+      pulseGeo.dispose();
+      pulseMat.dispose();
+      satGeo.dispose();
+      satMatNominal.dispose();
+      satMatRoute.dispose();
+      satMatAlert.dispose();
+      satMatSafe.dispose();
+      satMatInspected.dispose();
+      stationGeo.dispose();
+      stationMatBase.dispose();
+      stationMatOrigin.dispose();
+      stationMatDest.dispose();
+      debrisGeo.dispose();
+      debrisMat.dispose();
       renderer.dispose();
     };
   }, []);
 
   const targetSat = constellation.satellites.find((s) => s.satId === targetSatId);
+  const inspectedSat = inspectedSatId
+    ? constellation.satellites.find((s) => s.satId === inspectedSatId) ?? null
+    : null;
+
+  const camLabels: Record<CameraMode, string> = {
+    ORBIT: t.camOrbit,
+    POLAR: t.camPolar,
+    EQUATORIAL: t.camEquatorial,
+    CONJUNCTION: t.camConjunction,
+  };
 
   return (
     <div className="panel viewport-panel">
       <div className="panel-header">
         <span className="panel-title">
-          3D ORBITAL TELEMETRY VIEWPORT // WALKER-DELTA {constellation.inclinationDeg.toFixed(0)}DEG:{" "}
+          {t.viewportTitlePrefix} {constellation.inclinationDeg.toFixed(0)}DEG:{" "}
           {constellation.totalSats}/{constellation.numPlanes}/{constellation.phasingFactor}
         </span>
         <span className="panel-subtitle">
-          DRAG TO ORBIT · SCROLL TO ZOOM · EPOCH T+{constellation.epochSeconds.toFixed(0)}S
+          {t.viewportHint} · T+{constellation.epochSeconds.toFixed(0)}S
         </span>
+      </div>
+
+      {/* Dedicated Docked Controls Toolbar — Keeps 3D Earth 100% Unobstructed on Desktop & Mobile */}
+      <div className="viewport-toolbar">
+        <div className="hud-group" role="group" aria-label="Camera Presets">
+          {(["ORBIT", "POLAR", "EQUATORIAL", "CONJUNCTION"] as CameraMode[]).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              className={`hud-btn ${
+                cameraMode === mode
+                  ? mode === "CONJUNCTION" && !burnExecuted
+                    ? "danger-active"
+                    : "active"
+                  : ""
+              }`}
+              onClick={() => onCameraModeChange(mode)}
+            >
+              {camLabels[mode]}
+            </button>
+          ))}
+        </div>
+
+        <div className="hud-group" role="group" aria-label="Simulation Controls">
+          {[0, 1, 30, 120].map((warp) => (
+            <button
+              key={warp}
+              type="button"
+              className={`hud-btn ${timeWarp === warp ? "active" : ""}`}
+              onClick={() => onTimeWarpChange(warp)}
+            >
+              {warp === 0 ? t.pause : `${warp}X`}
+            </button>
+          ))}
+          <button
+            type="button"
+            className={`hud-btn ${showIslMesh ? "active" : ""}`}
+            onClick={onToggleIslMesh}
+          >
+            {t.islMesh}
+          </button>
+          <button
+            type="button"
+            className={`hud-btn ${showDebrisShell ? "active" : ""}`}
+            onClick={onToggleDebrisShell}
+          >
+            {t.debris}
+          </button>
+        </div>
       </div>
 
       <div className="viewport-canvas-wrap">
@@ -878,88 +1018,64 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
         ) : (
           <div ref={mountRef} style={{ width: "100%", height: "100%" }} />
         )}
+      </div>
 
-        {/* Top HUD Controls */}
-        <div className="viewport-hud-top">
-          <div className="hud-group" role="group" aria-label="Camera Modes">
-            {(["ORBIT", "POLAR", "CONJUNCTION"] as CameraMode[]).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                className={`hud-btn ${
-                  cameraMode === mode
-                    ? mode === "CONJUNCTION" && !burnExecuted
-                      ? "danger-active"
-                      : "active"
-                    : ""
-                }`}
-                onClick={() => onCameraModeChange(mode)}
-              >
-                {mode === "CONJUNCTION" ? "CONJUNCTION FOCUS" : mode}
-              </button>
-            ))}
-          </div>
-
-          <div className="hud-group" role="group" aria-label="Simulation Time Warp">
-            {[0, 1, 30, 120].map((warp) => (
-              <button
-                key={warp}
-                type="button"
-                className={`hud-btn ${timeWarp === warp ? "active" : ""}`}
-                onClick={() => onTimeWarpChange(warp)}
-              >
-                {warp === 0 ? "PAUSE" : `${warp}X`}
-              </button>
-            ))}
-            <button
-              type="button"
-              className={`hud-btn ${showIslMesh ? "active" : ""}`}
-              onClick={onToggleIslMesh}
-            >
-              ISL MESH
-            </button>
-            <button
-              type="button"
-              className={`hud-btn ${showDebrisShell ? "active" : ""}`}
-              onClick={onToggleDebrisShell}
-            >
-              DEBRIS
-            </button>
-          </div>
+      {/* Dedicated Docked Legend & Raycast Satellite Telemetry Inspector Strip */}
+      <div className="viewport-statusbar">
+        <div className="hud-legend-dock">
+          <span className="legend-item">
+            <span className="legend-swatch" style={{ background: "#38BDF8" }} />
+            {t.legendLeoSats} ({constellation.totalSats})
+          </span>
+          <span className="legend-item">
+            <span className="legend-swatch" style={{ background: "#34D399" }} />
+            {t.legendIslPath}
+          </span>
+          <span className="legend-item">
+            <span className="legend-swatch" style={{ background: "#FBBF24" }} />
+            {t.legendFiberArc}
+          </span>
+          <span className="legend-item">
+            <span className="legend-swatch" style={{ background: "#FB7185" }} />
+            {t.legendDebris} ({constellation.debris.length})
+          </span>
         </div>
 
-        {/* Bottom HUD Telemetry & Legend */}
-        <div className="viewport-hud-bottom">
-          <div className="hud-legend">
-            <span className="legend-item">
-              <span className="legend-swatch" style={{ background: "#38BDF8" }} />
-              LEO SATS ({constellation.totalSats})
-            </span>
-            <span className="legend-item">
-              <span className="legend-swatch" style={{ background: "#34D399" }} />
-              OPTICAL ISL PATH
-            </span>
-            <span className="legend-item">
-              <span className="legend-swatch" style={{ background: "#FBBF24" }} />
-              SUBSEA FIBER ARC
-            </span>
-            <span className="legend-item">
-              <span className="legend-swatch" style={{ background: "#FB7185" }} />
-              KESSLER DEBRIS ({constellation.debris.length})
-            </span>
-          </div>
-
-          <div className="hud-readout">
-            TRACKED: <strong style={{ color: "var(--ice)" }}>{targetSatId}</strong> ·{" "}
-            ALT:{" "}
+        <div className="viewport-inspector-row">
+          <div className="hud-readout-dock">
+            {t.trackedLabel}: <strong style={{ color: "var(--ice)" }}>{targetSatId}</strong> ·{" "}
+            {t.altLabel}:{" "}
             <strong style={{ color: burnExecuted ? "var(--emerald)" : "var(--coral)" }}>
               {targetSat ? targetSat.altitudeKm.toFixed(2) : constellation.altitudeKm.toFixed(2)} KM
             </strong>{" "}
-            · STATUS:{" "}
+            · {t.statusLabel}:{" "}
             <strong style={{ color: burnExecuted ? "var(--emerald)" : "var(--coral)" }}>
-              {burnExecuted ? "RAISED SAFE ORBIT" : `CONJUNCTION ${conjunctionRisk}`}
+              {burnExecuted ? t.raisedSafeOrbit : `${t.conjunctionPrefix} ${conjunctionRisk}`}
             </strong>
           </div>
+
+          {inspectedSat ? (
+            <div className="hud-readout-dock inspected">
+              <span>
+                {t.selectedLabel}:{" "}
+                <strong style={{ color: "var(--ice)" }}>{inspectedSat.satId}</strong> (NORAD{" "}
+                {inspectedSat.noradId}) · LAT {inspectedSat.latDeg.toFixed(1)}° · LON{" "}
+                {inspectedSat.lonDeg.toFixed(1)}° · {inspectedSat.speedKmS.toFixed(3)} KM/S
+              </span>
+              {inspectedSat.satId !== targetSatId && (
+                <button
+                  type="button"
+                  className="hud-btn active"
+                  style={{ padding: "3px 8px", fontSize: "10px" }}
+                  onClick={() => onSelectTargetSat(inspectedSat.satId)}
+                >
+                  {t.setAsCamTarget}
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="hud-readout-dock muted">{t.clickSatHint}</div>
+          )}
         </div>
       </div>
     </div>

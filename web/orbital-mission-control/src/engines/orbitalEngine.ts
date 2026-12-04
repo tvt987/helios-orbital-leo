@@ -18,6 +18,45 @@ export const MAX_ISL_RANGE_KM = 4800.0;
 export const RED_PC_THRESHOLD = 1.0e-4;
 export const AMBER_PC_THRESHOLD = 1.0e-5;
 
+export const THERMOSPHERE_LAYERS: ReadonlyArray<readonly [number, number, number]> = [
+  [120.0, 2.222e-8, 11.6],
+  [150.0, 2.076e-9, 22.523],
+  [200.0, 2.789e-10, 37.105],
+  [250.0, 7.248e-11, 45.546],
+  [300.0, 2.418e-11, 53.628],
+  [350.0, 9.518e-12, 53.298],
+  [400.0, 3.725e-12, 58.515],
+  [450.0, 1.585e-12, 60.828],
+  [500.0, 6.967e-13, 63.822],
+  [550.0, 3.195e-13, 67.5],
+  [600.0, 1.454e-13, 71.835],
+  [700.0, 3.614e-14, 88.667],
+  [800.0, 1.17e-14, 124.64],
+  [900.0, 5.245e-15, 181.05],
+  [1000.0, 3.019e-15, 268.0],
+];
+
+export const FCC_DEORBIT_MAX_YEARS = 5.0;
+export const SECONDS_PER_DAY = 86400.0;
+export const SECONDS_PER_MONTH = 30.4375 * 86400.0;
+export const SECONDS_PER_YEAR = 365.25 * 86400.0;
+export const REENTRY_ALTITUDE_KM = 120.0;
+export const DEORBIT_PERIGEE_TARGET_KM = 200.0;
+export const KESSLER_FRAGMENTS_PER_BREAKUP = 160.0;
+export const KESSLER_COLLISION_CROSS_SECTION_KM2 = 1.6e-5;
+export const KESSLER_MEAN_REL_VELOCITY_KM_S = 10.5;
+export const KESSLER_SHELL_THICKNESS_KM = 100.0;
+
+export type NoaaStormScale =
+  | "G0_QUIET"
+  | "G1_MINOR"
+  | "G2_MODERATE"
+  | "G3_STRONG"
+  | "G4_SEVERE"
+  | "G5_EXTREME";
+
+export type KesslerRegime = "SELF_CLEANING" | "ELEVATED_GROWTH" | "SUPERCRITICAL_CASCADE";
+
 export type Vec3 = [number, number, number];
 export type RiskLevel = "RED" | "AMBER" | "NOMINAL";
 
@@ -1029,4 +1068,518 @@ export function generateTleCatalog(
       line2,
     };
   });
+}
+
+export interface SolarDragParams {
+  altitudeKm?: number;
+  f107Sfu?: number;
+  kpIndex?: number;
+  ballisticCoeffKgM2?: number;
+  wetMassKg?: number;
+  ispS?: number;
+  initialDebrisCount?: number;
+  activeSatellites?: number;
+  postMissionDisposalRate?: number;
+  launchCadencePerYear?: number;
+}
+
+export interface KesslerYearPoint {
+  year: number;
+  debrisActivePolicy: number;
+  debrisMitigatedFcc: number;
+  cumulativeCollisionsActive: number;
+  cumulativeCollisionsMitigated: number;
+}
+
+export interface SolarDragKesslerResult {
+  altitudeKm: number;
+  f107Sfu: number;
+  kpIndex: number;
+  noaaStormScale: NoaaStormScale;
+  ballisticCoeffKgM2: number;
+  wetMassKg: number;
+  ispS: number;
+  exosphericTempK: number;
+  thermosphericDensityKgM3: number;
+  effectiveScaleHeightKm: number;
+  dragAccelerationMS2: number;
+  altitudeDecayMPerDay: number;
+  altitudeDecayKmPerMonth: number;
+  stationKeepingDvMSMonth: number;
+  stationKeepingDvMSYear: number;
+  annualSkPropellantKg: number;
+  naturalDeorbitLifetimeYr: number;
+  deorbitLifetimeCapped: boolean;
+  fcc5yrCompliant: boolean;
+  activeDeorbitDvMS: number;
+  activeDeorbitPropellantKg: number;
+  initialDebrisCount: number;
+  activeSatellites: number;
+  postMissionDisposalRate: number;
+  launchCadencePerYear: number;
+  debrisYear50Active: number;
+  debrisYear50Mitigated: number;
+  cumulativeBreakups50yrActive: number;
+  cumulativeBreakups50yrMitigated: number;
+  kesslerGrowthRatio: number;
+  kesslerRegime: KesslerRegime;
+  trajectory: KesslerYearPoint[];
+}
+
+export function computeExosphericTempK(f107Sfu: number, kpIndex: number): number {
+  if (f107Sfu < 70.0 || f107Sfu > 300.0) {
+    throw new Error("f107Sfu must be within [70, 300] sfu");
+  }
+  if (kpIndex < 0.0 || kpIndex > 9.0) {
+    throw new Error("kpIndex must be within [0, 9]");
+  }
+  const tSolar = 379.0 + 3.24 * f107Sfu;
+  const dtMag = 28.0 * kpIndex + 0.03 * Math.exp(kpIndex);
+  return tSolar + dtMag;
+}
+
+export function classifyNoaaStorm(kpIndex: number): NoaaStormScale {
+  if (kpIndex >= 9.0) return "G5_EXTREME";
+  if (kpIndex >= 8.0) return "G4_SEVERE";
+  if (kpIndex >= 7.0) return "G3_STRONG";
+  if (kpIndex >= 6.0) return "G2_MODERATE";
+  if (kpIndex >= 5.0) return "G1_MINOR";
+  return "G0_QUIET";
+}
+
+export function computeThermosphericDensity(
+  altitudeKm: number,
+  f107Sfu = 145.0,
+  kpIndex = 3.0
+): { densityKgM3: number; effectiveScaleHeightKm: number; exosphericTempK: number } {
+  if (altitudeKm < REENTRY_ALTITUDE_KM || altitudeKm > 2000.0) {
+    throw new Error("altitudeKm must be within [120, 2000] km");
+  }
+  const tExo = computeExosphericTempK(f107Sfu, kpIndex);
+
+  let h0 = THERMOSPHERE_LAYERS[0][0];
+  let rho0 = THERMOSPHERE_LAYERS[0][1];
+  let hScale = THERMOSPHERE_LAYERS[0][2];
+  for (let i = 0; i < THERMOSPHERE_LAYERS.length; i++) {
+    const [lh, lrho, lscale] = THERMOSPHERE_LAYERS[i];
+    if (altitudeKm >= lh) {
+      h0 = lh;
+      rho0 = lrho;
+      hScale = lscale;
+    } else {
+      break;
+    }
+  }
+
+  const baseRho = rho0 * Math.exp(-(altitudeKm - h0) / hScale);
+  const altAboveTurbo = Math.max(0.0, altitudeKm - REENTRY_ALTITUDE_KM);
+  const thermalExp = Math.max(
+    -4.5,
+    Math.min(3.6, (altAboveTurbo / hScale) * (1.0 - 900.0 / tExo) * 0.42)
+  );
+  const kpExcess = Math.max(0.0, kpIndex - 4.0);
+  const stormSurge = 1.0 + 0.14 * kpExcess * kpExcess;
+  const densityKgM3 = baseRho * Math.exp(thermalExp) * stormSurge;
+  const effectiveScaleHeightKm = hScale * Math.pow(tExo / 900.0, 0.45);
+  return { densityKgM3, effectiveScaleHeightKm, exosphericTempK: tExo };
+}
+
+function dragDhDtKmPerDay(
+  altitudeKm: number,
+  f107Sfu: number,
+  kpIndex: number,
+  ballisticCoeffKgM2: number
+): number {
+  const { densityKgM3 } = computeThermosphericDensity(altitudeKm, f107Sfu, kpIndex);
+  const rKm = R_EARTH + altitudeKm;
+  const vMS = Math.sqrt(GM_EARTH / rKm) * 1000.0;
+  const rM = rKm * 1000.0;
+  const daDtMS = -(densityKgM3 * vMS * rM) / ballisticCoeffKgM2;
+  return (daDtMS * SECONDS_PER_DAY) / 1000.0;
+}
+
+export function computeNaturalDeorbitLifetimeYr(
+  altitudeKm: number,
+  f107Sfu = 145.0,
+  kpIndex = 3.0,
+  ballisticCoeffKgM2 = 45.0,
+  maxYears = 100.0
+): { lifetimeYr: number; capped: boolean } {
+  if (ballisticCoeffKgM2 <= 0.0) {
+    throw new Error("ballisticCoeffKgM2 must be positive");
+  }
+  if (altitudeKm <= REENTRY_ALTITUDE_KM) {
+    return { lifetimeYr: 0.0, capped: false };
+  }
+
+  let h = altitudeKm;
+  let daysElapsed = 0.0;
+  const maxDays = maxYears * 365.25;
+
+  for (let step = 0; step < 4000; step++) {
+    if (h <= REENTRY_ALTITUDE_KM) {
+      return { lifetimeYr: daysElapsed / 365.25, capped: false };
+    }
+    if (daysElapsed >= maxDays) {
+      return { lifetimeYr: maxYears, capped: true };
+    }
+    const k1 = dragDhDtKmPerDay(h, f107Sfu, kpIndex, ballisticCoeffKgM2);
+    const rate = Math.abs(k1);
+    if (rate < 1e-12) {
+      return { lifetimeYr: maxYears, capped: true };
+    }
+    let dtDays = Math.min(30.0, Math.max(0.25, 2.0 / rate));
+    if (daysElapsed + dtDays > maxDays) {
+      dtDays = maxDays - daysElapsed;
+    }
+    const hMid = Math.max(REENTRY_ALTITUDE_KM, h + 0.5 * k1 * dtDays);
+    const k2 = dragDhDtKmPerDay(hMid, f107Sfu, kpIndex, ballisticCoeffKgM2);
+    const nextH = h + k2 * dtDays;
+    if (nextH <= REENTRY_ALTITUDE_KM) {
+      const frac = (h - REENTRY_ALTITUDE_KM) / Math.max(1e-9, h - nextH);
+      daysElapsed += dtDays * frac;
+      return { lifetimeYr: Math.min(maxYears, daysElapsed / 365.25), capped: false };
+    }
+    h = nextH;
+    daysElapsed += dtDays;
+  }
+
+  return {
+    lifetimeYr: Math.min(maxYears, daysElapsed / 365.25),
+    capped: daysElapsed >= maxDays,
+  };
+}
+
+export function computeActiveDeorbitBurn(
+  altitudeKm: number,
+  wetMassKg: number,
+  ispS: number
+): { dvMS: number; propellantKg: number } {
+  if (altitudeKm <= DEORBIT_PERIGEE_TARGET_KM) {
+    return { dvMS: 0.0, propellantKg: 0.0 };
+  }
+  const r1 = R_EARTH + altitudeKm;
+  const rPerigee = R_EARTH + DEORBIT_PERIGEE_TARGET_KM;
+  const aDeorbit = 0.5 * (r1 + rPerigee);
+  const vCirc = Math.sqrt(GM_EARTH / r1);
+  const vApo = Math.sqrt(GM_EARTH * (2.0 / r1 - 1.0 / aDeorbit));
+  const dvMS = (vCirc - vApo) * 1000.0;
+  const propellantKg = wetMassKg * (1.0 - Math.exp(-dvMS / (ispS * G0_M_S2)));
+  return { dvMS, propellantKg };
+}
+
+export function simulateSolarDragAndKessler(
+  params: SolarDragParams = {}
+): SolarDragKesslerResult {
+  const altitudeKm = params.altitudeKm ?? 550.0;
+  const f107Sfu = params.f107Sfu ?? 145.0;
+  const kpIndex = params.kpIndex ?? 3.0;
+  const ballisticCoeffKgM2 = params.ballisticCoeffKgM2 ?? 45.0;
+  const wetMassKg = params.wetMassKg ?? 260.0;
+  const ispS = params.ispS ?? 230.0;
+  const initialDebrisCount = params.initialDebrisCount ?? 2400;
+  const activeSatellites = params.activeSatellites ?? 72;
+  const postMissionDisposalRate = params.postMissionDisposalRate ?? 0.9;
+  const launchCadencePerYear = params.launchCadencePerYear ?? 120;
+
+  if (altitudeKm < 200.0 || altitudeKm > 2000.0) {
+    throw new Error("altitudeKm must be within [200, 2000] km");
+  }
+  if (ballisticCoeffKgM2 < 10.0 || ballisticCoeffKgM2 > 500.0) {
+    throw new Error("ballisticCoeffKgM2 must be within [10, 500] kg/m^2");
+  }
+  if (wetMassKg <= 0.0 || ispS <= 0.0) {
+    throw new Error("wetMassKg and ispS must be positive");
+  }
+  if (initialDebrisCount < 100 || initialDebrisCount > 25000) {
+    throw new Error("initialDebrisCount must be within [100, 25000]");
+  }
+  if (activeSatellites < 12 || activeSatellites > 10000) {
+    throw new Error("activeSatellites must be within [12, 10000]");
+  }
+  if (postMissionDisposalRate < 0.0 || postMissionDisposalRate > 1.0) {
+    throw new Error("postMissionDisposalRate must be within [0, 1]");
+  }
+  if (launchCadencePerYear < 0 || launchCadencePerYear > 2000) {
+    throw new Error("launchCadencePerYear must be within [0, 2000]");
+  }
+
+  const { densityKgM3, effectiveScaleHeightKm, exosphericTempK } = computeThermosphericDensity(
+    altitudeKm,
+    f107Sfu,
+    kpIndex
+  );
+  const noaaStormScale = classifyNoaaStorm(kpIndex);
+
+  const rKm = R_EARTH + altitudeKm;
+  const vMS = Math.sqrt(GM_EARTH / rKm) * 1000.0;
+  const rM = rKm * 1000.0;
+
+  const dragAccelerationMS2 = (densityKgM3 * vMS * vMS) / (2.0 * ballisticCoeffKgM2);
+  const daDtMS = (densityKgM3 * vMS * rM) / ballisticCoeffKgM2;
+  const altitudeDecayMPerDay = daDtMS * SECONDS_PER_DAY;
+  const altitudeDecayKmPerMonth = (daDtMS * SECONDS_PER_MONTH) / 1000.0;
+
+  const stationKeepingDvMSMonth = dragAccelerationMS2 * SECONDS_PER_MONTH;
+  const stationKeepingDvMSYear = dragAccelerationMS2 * SECONDS_PER_YEAR;
+  const annualSkPropellantKg =
+    wetMassKg * (1.0 - Math.exp(-stationKeepingDvMSYear / (ispS * G0_M_S2)));
+
+  const { lifetimeYr: naturalDeorbitLifetimeYr, capped: deorbitLifetimeCapped } =
+    computeNaturalDeorbitLifetimeYr(altitudeKm, f107Sfu, kpIndex, ballisticCoeffKgM2, 100.0);
+  const fcc5yrCompliant = !deorbitLifetimeCapped && naturalDeorbitLifetimeYr <= FCC_DEORBIT_MAX_YEARS;
+  const { dvMS: activeDeorbitDvMS, propellantKg: activeDeorbitPropellantKg } =
+    computeActiveDeorbitBurn(altitudeKm, wetMassKg, ispS);
+
+  const { lifetimeYr: debrisLifetimeYr } = computeNaturalDeorbitLifetimeYr(
+    altitudeKm,
+    f107Sfu,
+    kpIndex,
+    28.0,
+    200.0
+  );
+  const lambdaDrag = Math.min(0.42, 1.0 / Math.max(1.5, debrisLifetimeYr));
+  const lambdaSatDrag = Math.min(0.3, 1.0 / Math.max(2.0, naturalDeorbitLifetimeYr));
+
+  const shellVolKm3 = 4.0 * Math.PI * rKm * rKm * KESSLER_SHELL_THICKNESS_KM;
+  const vRelKmYr = KESSLER_MEAN_REL_VELOCITY_KM_S * SECONDS_PER_YEAR;
+  const kappa = (KESSLER_COLLISION_CROSS_SECTION_KM2 * vRelKmYr) / shellVolKm3;
+
+  const upperShellRaindown =
+    initialDebrisCount * 0.065 * Math.exp(-Math.abs(altitudeKm - 550.0) / 420.0);
+  const raindownMitigated = upperShellRaindown * 0.48;
+
+  let ndAct = initialDebrisCount;
+  let ndMit = initialDebrisCount;
+  let derelictAct = 0.0;
+  let derelictMit = 0.0;
+  let cumColAct = 0.0;
+  let cumColMit = 0.0;
+
+  const pmdMit = Math.max(postMissionDisposalRate, 0.99);
+  const lambdaDragMit = Math.max(lambdaDrag * 1.18, 0.032);
+
+  const trajectory: KesslerYearPoint[] = [
+    {
+      year: 0,
+      debrisActivePolicy: Number(ndAct.toFixed(1)),
+      debrisMitigatedFcc: Number(ndMit.toFixed(1)),
+      cumulativeCollisionsActive: 0.0,
+      cumulativeCollisionsMitigated: 0.0,
+    },
+  ];
+
+  const substeps = 4;
+  const dt = 1.0 / substeps;
+  const maxDebrisCap = 250000.0;
+
+  for (let yr = 1; yr <= 50; yr++) {
+    for (let s = 0; s < substeps; s++) {
+      const derelictInAct = launchCadencePerYear * (1.0 - postMissionDisposalRate);
+      derelictAct = Math.max(0.0, derelictAct + dt * (derelictInAct - lambdaSatDrag * derelictAct));
+      const colRateAct =
+        kappa *
+        (0.3 * activeSatellites * ndAct + 1.0 * derelictAct * ndAct + 0.12 * ndAct * ndAct);
+      const opsDebrisAct = 0.45 * launchCadencePerYear * (1.0 - postMissionDisposalRate);
+      const dndAct =
+        colRateAct * KESSLER_FRAGMENTS_PER_BREAKUP +
+        opsDebrisAct +
+        upperShellRaindown -
+        lambdaDrag * ndAct;
+      ndAct = Math.min(maxDebrisCap, Math.max(50.0, ndAct + dt * dndAct));
+      cumColAct += dt * colRateAct;
+
+      const derelictInMit = launchCadencePerYear * (1.0 - pmdMit);
+      derelictMit = Math.max(
+        0.0,
+        derelictMit + dt * (derelictInMit - Math.max(lambdaSatDrag, 0.05) * derelictMit)
+      );
+      const colRateMit =
+        kappa *
+        (0.08 * activeSatellites * ndMit + 1.0 * derelictMit * ndMit + 0.07 * ndMit * ndMit);
+      const opsDebrisMit = 0.45 * launchCadencePerYear * (1.0 - pmdMit);
+      const dndMit =
+        colRateMit * KESSLER_FRAGMENTS_PER_BREAKUP +
+        opsDebrisMit +
+        raindownMitigated -
+        lambdaDragMit * ndMit;
+      ndMit = Math.min(ndAct, Math.max(50.0, ndMit + dt * dndMit));
+      cumColMit += dt * colRateMit;
+    }
+
+    trajectory.push({
+      year: yr,
+      debrisActivePolicy: Number(ndAct.toFixed(1)),
+      debrisMitigatedFcc: Number(ndMit.toFixed(1)),
+      cumulativeCollisionsActive: Number(cumColAct.toFixed(3)),
+      cumulativeCollisionsMitigated: Number(cumColMit.toFixed(3)),
+    });
+  }
+
+  const growthRatio = ndAct / initialDebrisCount;
+  const kesslerRegime: KesslerRegime =
+    growthRatio <= 1.05
+      ? "SELF_CLEANING"
+      : growthRatio <= 1.75
+        ? "ELEVATED_GROWTH"
+        : "SUPERCRITICAL_CASCADE";
+
+  return {
+    altitudeKm,
+    f107Sfu,
+    kpIndex,
+    noaaStormScale,
+    ballisticCoeffKgM2,
+    wetMassKg,
+    ispS,
+    exosphericTempK,
+    thermosphericDensityKgM3: densityKgM3,
+    effectiveScaleHeightKm,
+    dragAccelerationMS2,
+    altitudeDecayMPerDay,
+    altitudeDecayKmPerMonth,
+    stationKeepingDvMSMonth,
+    stationKeepingDvMSYear,
+    annualSkPropellantKg,
+    naturalDeorbitLifetimeYr,
+    deorbitLifetimeCapped,
+    fcc5yrCompliant,
+    activeDeorbitDvMS,
+    activeDeorbitPropellantKg,
+    initialDebrisCount,
+    activeSatellites,
+    postMissionDisposalRate,
+    launchCadencePerYear,
+    debrisYear50Active: Number(ndAct.toFixed(1)),
+    debrisYear50Mitigated: Number(ndMit.toFixed(1)),
+    cumulativeBreakups50yrActive: Number(cumColAct.toFixed(3)),
+    cumulativeBreakups50yrMitigated: Number(cumColMit.toFixed(3)),
+    kesslerGrowthRatio: Number(growthRatio.toFixed(4)),
+    kesslerRegime,
+    trajectory,
+  };
+}
+
+export interface MissionRiskDossier {
+  SCHEMA_VERSION: string;
+  GENERATED_AT_UTC: string;
+  ORIGINATOR: string;
+  SHELL_SUMMARY: {
+    WALKER_DELTA: string;
+    ALTITUDE_KM: number;
+    ORBITAL_VELOCITY_KM_S: number;
+    ORBITAL_PERIOD_MIN: number;
+    ACTIVE_ISL_LINKS: number;
+    CONNECTED_COMPONENTS: number;
+  };
+  OPTICAL_ROUTING_AUDIT: {
+    CORRIDOR: string;
+    LEO_RTT_MS: number;
+    FIBER_RTT_MS: number;
+    LATENCY_SAVINGS_MS: number;
+    LEO_BEATS_FIBER: boolean;
+    HOP_COUNT: number;
+    SATELLITE_PATH: string[];
+  };
+  CONJUNCTION_AUDIT: {
+    SATELLITE_ID: string;
+    DEBRIS_ID: string;
+    BURN_EXECUTED: boolean;
+    PRE_BURN_PC: number;
+    POST_BURN_PC: number;
+    TOTAL_DELTA_V_M_S: number;
+    PROPELLANT_MASS_G: number;
+    CCSDS_CDM: CCSDSConjunctionDataMessage;
+  };
+  SPACE_WEATHER_AND_FCC_AUDIT: {
+    F107_SFU: number;
+    KP_INDEX: number;
+    NOAA_STORM_SCALE: NoaaStormScale;
+    EXOSPHERIC_TEMP_K: number;
+    THERMOSPHERIC_DENSITY_KG_M3: number;
+    ALTITUDE_DECAY_KM_MONTH: number;
+    STATION_KEEPING_DV_M_S_YEAR: number;
+    ANNUAL_SK_PROPELLANT_KG: number;
+    NATURAL_DEORBIT_LIFETIME_YR: number;
+    FCC_5YR_COMPLIANT: boolean;
+    ACTIVE_DEORBIT_DV_M_S: number;
+    ACTIVE_DEORBIT_PROPELLANT_KG: number;
+  };
+  KESSLER_50YR_PROJECTION: {
+    INITIAL_DEBRIS_COUNT: number;
+    POST_MISSION_DISPOSAL_RATE: number;
+    LAUNCH_CADENCE_PER_YEAR: number;
+    DEBRIS_YEAR_50_ACTIVE: number;
+    DEBRIS_YEAR_50_MITIGATED_FCC99: number;
+    CUMULATIVE_BREAKUPS_50YR_ACTIVE: number;
+    KESSLER_GROWTH_RATIO: number;
+    KESSLER_REGIME: KesslerRegime;
+    DECADE_CHECKPOINTS: KesslerYearPoint[];
+  };
+}
+
+export function buildMissionRiskDossier(
+  constellation: ConstellationState,
+  routing: RoutingComparison,
+  assessment: ConjunctionAvoidanceResult,
+  burnExecuted: boolean,
+  solarKessler: SolarDragKesslerResult
+): MissionRiskDossier {
+  return {
+    SCHEMA_VERSION: "HELIOS-DOSSIER-2.0",
+    GENERATED_AT_UTC: "2026-12-04T04:00:00.000Z",
+    ORIGINATOR: "HELIOS_ORBITAL_FDS",
+    SHELL_SUMMARY: {
+      WALKER_DELTA: `${constellation.inclinationDeg.toFixed(1)}deg:${constellation.totalSats}/${constellation.numPlanes}/${constellation.phasingFactor}`,
+      ALTITUDE_KM: Number(constellation.altitudeKm.toFixed(2)),
+      ORBITAL_VELOCITY_KM_S: Number(constellation.keplerian.orbitalVelocityKmS.toFixed(4)),
+      ORBITAL_PERIOD_MIN: Number(constellation.keplerian.orbitalPeriodMin.toFixed(2)),
+      ACTIVE_ISL_LINKS: constellation.islLinks.length,
+      CONNECTED_COMPONENTS: constellation.connectedComponents,
+    },
+    OPTICAL_ROUTING_AUDIT: {
+      CORRIDOR: `${routing.origin.id}->${routing.destination.id}`,
+      LEO_RTT_MS: Number(routing.leoRttMs.toFixed(2)),
+      FIBER_RTT_MS: Number(routing.fiberRttMs.toFixed(2)),
+      LATENCY_SAVINGS_MS: Number(routing.latencySavingsMs.toFixed(2)),
+      LEO_BEATS_FIBER: routing.leoBeatsFiber,
+      HOP_COUNT: routing.hopCount,
+      SATELLITE_PATH: routing.satellitePath,
+    },
+    CONJUNCTION_AUDIT: {
+      SATELLITE_ID: assessment.satId,
+      DEBRIS_ID: assessment.debrisId,
+      BURN_EXECUTED: burnExecuted,
+      PRE_BURN_PC: Number(assessment.preBurnPc.toExponential(6)),
+      POST_BURN_PC: Number(assessment.postBurnPc.toExponential(6)),
+      TOTAL_DELTA_V_M_S: Number(assessment.totalDeltaVMS.toFixed(4)),
+      PROPELLANT_MASS_G: Number(assessment.propellantMassG.toFixed(2)),
+      CCSDS_CDM: assessment.ccsdsCdm,
+    },
+    SPACE_WEATHER_AND_FCC_AUDIT: {
+      F107_SFU: solarKessler.f107Sfu,
+      KP_INDEX: solarKessler.kpIndex,
+      NOAA_STORM_SCALE: solarKessler.noaaStormScale,
+      EXOSPHERIC_TEMP_K: Number(solarKessler.exosphericTempK.toFixed(2)),
+      THERMOSPHERIC_DENSITY_KG_M3: Number(solarKessler.thermosphericDensityKgM3.toExponential(6)),
+      ALTITUDE_DECAY_KM_MONTH: Number(solarKessler.altitudeDecayKmPerMonth.toFixed(4)),
+      STATION_KEEPING_DV_M_S_YEAR: Number(solarKessler.stationKeepingDvMSYear.toFixed(3)),
+      ANNUAL_SK_PROPELLANT_KG: Number(solarKessler.annualSkPropellantKg.toFixed(4)),
+      NATURAL_DEORBIT_LIFETIME_YR: Number(solarKessler.naturalDeorbitLifetimeYr.toFixed(3)),
+      FCC_5YR_COMPLIANT: solarKessler.fcc5yrCompliant,
+      ACTIVE_DEORBIT_DV_M_S: Number(solarKessler.activeDeorbitDvMS.toFixed(2)),
+      ACTIVE_DEORBIT_PROPELLANT_KG: Number(solarKessler.activeDeorbitPropellantKg.toFixed(3)),
+    },
+    KESSLER_50YR_PROJECTION: {
+      INITIAL_DEBRIS_COUNT: solarKessler.initialDebrisCount,
+      POST_MISSION_DISPOSAL_RATE: solarKessler.postMissionDisposalRate,
+      LAUNCH_CADENCE_PER_YEAR: solarKessler.launchCadencePerYear,
+      DEBRIS_YEAR_50_ACTIVE: solarKessler.debrisYear50Active,
+      DEBRIS_YEAR_50_MITIGATED_FCC99: solarKessler.debrisYear50Mitigated,
+      CUMULATIVE_BREAKUPS_50YR_ACTIVE: solarKessler.cumulativeBreakups50yrActive,
+      KESSLER_GROWTH_RATIO: solarKessler.kesslerGrowthRatio,
+      KESSLER_REGIME: solarKessler.kesslerRegime,
+      DECADE_CHECKPOINTS: solarKessler.trajectory.filter((pt) => pt.year % 10 === 0),
+    },
+  };
 }

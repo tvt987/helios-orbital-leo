@@ -27,6 +27,37 @@ MAX_ISL_RANGE_KM: float = 4800.0       # Optical laser terminal link budget rang
 RED_PC_THRESHOLD: float = 1.0e-4
 AMBER_PC_THRESHOLD: float = 1.0e-5
 
+# Harris-Priester / CIRA-72 Reference Thermospheric Profile (mean solar T_ref = 900 K)
+# Tuple: (base_altitude_km, base_density_kg_m3, scale_height_km)
+THERMOSPHERE_LAYERS: List[Tuple[float, float, float]] = [
+    (120.0, 2.222e-8, 11.6),
+    (150.0, 2.076e-9, 22.523),
+    (200.0, 2.789e-10, 37.105),
+    (250.0, 7.248e-11, 45.546),
+    (300.0, 2.418e-11, 53.628),
+    (350.0, 9.518e-12, 53.298),
+    (400.0, 3.725e-12, 58.515),
+    (450.0, 1.585e-12, 60.828),
+    (500.0, 6.967e-13, 63.822),
+    (550.0, 3.195e-13, 67.500),
+    (600.0, 1.454e-13, 71.835),
+    (700.0, 3.614e-14, 88.667),
+    (800.0, 1.170e-14, 124.640),
+    (900.0, 5.245e-15, 181.050),
+    (1000.0, 3.019e-15, 268.000),
+]
+
+FCC_DEORBIT_MAX_YEARS: float = 5.0
+SECONDS_PER_DAY: float = 86400.0
+SECONDS_PER_MONTH: float = 30.4375 * 86400.0
+SECONDS_PER_YEAR: float = 365.25 * 86400.0
+REENTRY_ALTITUDE_KM: float = 120.0
+DEORBIT_PERIGEE_TARGET_KM: float = 200.0
+KESSLER_FRAGMENTS_PER_BREAKUP: float = 160.0
+KESSLER_COLLISION_CROSS_SECTION_KM2: float = 1.6e-5
+KESSLER_MEAN_REL_VELOCITY_KM_S: float = 10.5
+KESSLER_SHELL_THICKNESS_KM: float = 100.0
+
 
 @dataclass(frozen=True)
 class GroundStation:
@@ -901,4 +932,367 @@ def routing_to_dict(result: RoutingComparison) -> Dict[str, Any]:
 
 
 def conjunction_to_dict(result: ConjunctionAvoidanceResult) -> Dict[str, Any]:
+    return asdict(result)
+
+
+@dataclass(frozen=True)
+class KesslerYearPoint:
+    year: int
+    debris_active_policy: float
+    debris_mitigated_fcc: float
+    cumulative_collisions_active: float
+    cumulative_collisions_mitigated: float
+
+
+@dataclass(frozen=True)
+class SolarDragKesslerResult:
+    altitude_km: float
+    f107_sfu: float
+    kp_index: float
+    noaa_storm_scale: str
+    ballistic_coeff_kg_m2: float
+    wet_mass_kg: float
+    isp_s: float
+    exospheric_temp_k: float
+    thermospheric_density_kg_m3: float
+    effective_scale_height_km: float
+    drag_acceleration_m_s2: float
+    altitude_decay_m_per_day: float
+    altitude_decay_km_per_month: float
+    station_keeping_dv_m_s_month: float
+    station_keeping_dv_m_s_year: float
+    annual_sk_propellant_kg: float
+    natural_deorbit_lifetime_yr: float
+    deorbit_lifetime_capped: bool
+    fcc_5yr_compliant: bool
+    active_deorbit_dv_m_s: float
+    active_deorbit_propellant_kg: float
+    initial_debris_count: int
+    active_satellites: int
+    post_mission_disposal_rate: float
+    launch_cadence_per_year: int
+    debris_year_50_active: float
+    debris_year_50_mitigated: float
+    cumulative_breakups_50yr_active: float
+    cumulative_breakups_50yr_mitigated: float
+    kessler_growth_ratio: float
+    kessler_regime: str
+    trajectory: List[KesslerYearPoint]
+
+
+def compute_exospheric_temp_k(f107_sfu: float, kp_index: float) -> float:
+    """Jacchia-70 / NOAA empirical exospheric temperature driven by F10.7 solar flux & Kp index."""
+    if f107_sfu < 70.0 or f107_sfu > 300.0:
+        raise ValueError("f107_sfu must be within [70, 300] sfu")
+    if kp_index < 0.0 or kp_index > 9.0:
+        raise ValueError("kp_index must be within [0, 9]")
+    t_solar = 379.0 + 3.24 * f107_sfu
+    dt_mag = 28.0 * kp_index + 0.03 * math.exp(kp_index)
+    return t_solar + dt_mag
+
+
+def classify_noaa_storm(kp_index: float) -> str:
+    """Map geomagnetic Kp index to official NOAA Space Weather G-scale."""
+    if kp_index >= 9.0:
+        return "G5_EXTREME"
+    if kp_index >= 8.0:
+        return "G4_SEVERE"
+    if kp_index >= 7.0:
+        return "G3_STRONG"
+    if kp_index >= 6.0:
+        return "G2_MODERATE"
+    if kp_index >= 5.0:
+        return "G1_MINOR"
+    return "G0_QUIET"
+
+
+def compute_thermospheric_density(
+    altitude_km: float,
+    f107_sfu: float = 145.0,
+    kp_index: float = 3.0,
+) -> Tuple[float, float, float]:
+    """Compute thermospheric mass density (kg/m^3), effective scale height (km), and T_exo (K)."""
+    if altitude_km < REENTRY_ALTITUDE_KM or altitude_km > 2000.0:
+        raise ValueError("altitude_km must be within [120, 2000] km")
+    t_exo = compute_exospheric_temp_k(f107_sfu, kp_index)
+
+    h0, rho0, h_scale = THERMOSPHERE_LAYERS[0]
+    for lh, lrho, lscale in THERMOSPHERE_LAYERS:
+        if altitude_km >= lh:
+            h0, rho0, h_scale = lh, lrho, lscale
+        else:
+            break
+
+    base_rho = rho0 * math.exp(-(altitude_km - h0) / h_scale)
+    alt_above_turbo = max(0.0, altitude_km - REENTRY_ALTITUDE_KM)
+    thermal_exp = max(
+        -4.5,
+        min(3.6, (alt_above_turbo / h_scale) * (1.0 - 900.0 / t_exo) * 0.42),
+    )
+    kp_excess = max(0.0, kp_index - 4.0)
+    storm_surge = 1.0 + 0.14 * (kp_excess ** 2)
+    density = base_rho * math.exp(thermal_exp) * storm_surge
+    effective_scale_km = h_scale * ((t_exo / 900.0) ** 0.45)
+    return density, effective_scale_km, t_exo
+
+
+def _drag_dh_dt_km_per_day(
+    altitude_km: float,
+    f107_sfu: float,
+    kp_index: float,
+    ballistic_coeff_kg_m2: float,
+) -> float:
+    rho, _, _ = compute_thermospheric_density(altitude_km, f107_sfu, kp_index)
+    r_km = R_EARTH + altitude_km
+    v_m_s = math.sqrt(GM_EARTH / r_km) * 1000.0
+    r_m = r_km * 1000.0
+    da_dt_m_s = -(rho * v_m_s * r_m) / ballistic_coeff_kg_m2
+    return (da_dt_m_s * SECONDS_PER_DAY) / 1000.0
+
+
+def compute_natural_deorbit_lifetime_yr(
+    altitude_km: float,
+    f107_sfu: float = 145.0,
+    kp_index: float = 3.0,
+    ballistic_coeff_kg_m2: float = 45.0,
+    max_years: float = 100.0,
+) -> Tuple[float, bool]:
+    """Deterministic RK2 integration of King-Hele circular orbital decay to 120 km re-entry."""
+    if ballistic_coeff_kg_m2 <= 0.0:
+        raise ValueError("ballistic_coeff_kg_m2 must be positive")
+    if altitude_km <= REENTRY_ALTITUDE_KM:
+        return 0.0, False
+
+    h = altitude_km
+    days_elapsed = 0.0
+    max_days = max_years * 365.25
+
+    for _ in range(4000):
+        if h <= REENTRY_ALTITUDE_KM:
+            return days_elapsed / 365.25, False
+        if days_elapsed >= max_days:
+            return max_years, True
+        k1 = _drag_dh_dt_km_per_day(h, f107_sfu, kp_index, ballistic_coeff_kg_m2)
+        rate = abs(k1)
+        if rate < 1e-12:
+            return max_years, True
+        dt_days = min(30.0, max(0.25, 2.0 / rate))
+        if days_elapsed + dt_days > max_days:
+            dt_days = max_days - days_elapsed
+        h_mid = max(REENTRY_ALTITUDE_KM, h + 0.5 * k1 * dt_days)
+        k2 = _drag_dh_dt_km_per_day(h_mid, f107_sfu, kp_index, ballistic_coeff_kg_m2)
+        next_h = h + k2 * dt_days
+        if next_h <= REENTRY_ALTITUDE_KM:
+            frac = (h - REENTRY_ALTITUDE_KM) / max(1e-9, h - next_h)
+            days_elapsed += dt_days * frac
+            return min(max_years, days_elapsed / 365.25), False
+        h = next_h
+        days_elapsed += dt_days
+
+    return min(max_years, days_elapsed / 365.25), days_elapsed >= max_days
+
+
+def compute_active_deorbit_burn(
+    altitude_km: float,
+    wet_mass_kg: float,
+    isp_s: float,
+) -> Tuple[float, float]:
+    """Single retrograde Hohmann burn to lower perigee to 200 km guaranteed re-entry."""
+    if altitude_km <= DEORBIT_PERIGEE_TARGET_KM:
+        return 0.0, 0.0
+    r1 = R_EARTH + altitude_km
+    r_perigee = R_EARTH + DEORBIT_PERIGEE_TARGET_KM
+    a_deorbit = 0.5 * (r1 + r_perigee)
+    v_circ = math.sqrt(GM_EARTH / r1)
+    v_apo = math.sqrt(GM_EARTH * (2.0 / r1 - 1.0 / a_deorbit))
+    dv_m_s = (v_circ - v_apo) * 1000.0
+    prop_kg = wet_mass_kg * (1.0 - math.exp(-dv_m_s / (isp_s * G0_M_S2)))
+    return dv_m_s, prop_kg
+
+
+def simulate_solar_drag_and_kessler(
+    altitude_km: float = 550.0,
+    f107_sfu: float = 145.0,
+    kp_index: float = 3.0,
+    ballistic_coeff_kg_m2: float = 45.0,
+    wet_mass_kg: float = 260.0,
+    isp_s: float = 230.0,
+    initial_debris_count: int = 2400,
+    active_satellites: int = 72,
+    post_mission_disposal_rate: float = 0.90,
+    launch_cadence_per_year: int = 120,
+) -> SolarDragKesslerResult:
+    """Simulate Harris-Priester geomagnetic drag decay, FCC 5-yr compliance, and 50-yr Kessler cascade."""
+    if altitude_km < 200.0 or altitude_km > 2000.0:
+        raise ValueError("altitude_km must be within [200, 2000] km")
+    if ballistic_coeff_kg_m2 < 10.0 or ballistic_coeff_kg_m2 > 500.0:
+        raise ValueError("ballistic_coeff_kg_m2 must be within [10, 500] kg/m^2")
+    if wet_mass_kg <= 0.0 or isp_s <= 0.0:
+        raise ValueError("wet_mass_kg and isp_s must be positive")
+    if initial_debris_count < 100 or initial_debris_count > 25000:
+        raise ValueError("initial_debris_count must be within [100, 25000]")
+    if active_satellites < 12 or active_satellites > 10000:
+        raise ValueError("active_satellites must be within [12, 10000]")
+    if post_mission_disposal_rate < 0.0 or post_mission_disposal_rate > 1.0:
+        raise ValueError("post_mission_disposal_rate must be within [0, 1]")
+    if launch_cadence_per_year < 0 or launch_cadence_per_year > 2000:
+        raise ValueError("launch_cadence_per_year must be within [0, 2000]")
+
+    rho, eff_scale_km, t_exo = compute_thermospheric_density(altitude_km, f107_sfu, kp_index)
+    noaa_scale = classify_noaa_storm(kp_index)
+
+    r_km = R_EARTH + altitude_km
+    v_m_s = math.sqrt(GM_EARTH / r_km) * 1000.0
+    r_m = r_km * 1000.0
+
+    # Drag acceleration & King-Hele altitude decay
+    drag_accel = (rho * v_m_s * v_m_s) / (2.0 * ballistic_coeff_kg_m2)
+    da_dt_m_s = (rho * v_m_s * r_m) / ballistic_coeff_kg_m2
+    decay_m_day = da_dt_m_s * SECONDS_PER_DAY
+    decay_km_month = (da_dt_m_s * SECONDS_PER_MONTH) / 1000.0
+
+    # Continuous station-keeping Delta-V budget & Tsiolkovsky propellant
+    sk_dv_month = drag_accel * SECONDS_PER_MONTH
+    sk_dv_year = drag_accel * SECONDS_PER_YEAR
+    annual_sk_prop_kg = wet_mass_kg * (1.0 - math.exp(-sk_dv_year / (isp_s * G0_M_S2)))
+
+    # FCC 5-Year Post-Mission Natural Ballistic De-Orbit Audit
+    nat_lifetime_yr, capped = compute_natural_deorbit_lifetime_yr(
+        altitude_km, f107_sfu, kp_index, ballistic_coeff_kg_m2, max_years=100.0
+    )
+    fcc_compliant = (not capped) and (nat_lifetime_yr <= FCC_DEORBIT_MAX_YEARS)
+    deorbit_dv_m_s, deorbit_prop_kg = compute_active_deorbit_burn(altitude_km, wet_mass_kg, isp_s)
+
+    # 50-Year Kessler Debris Cascade Coupled Shell Projection (Euler-Midpoint 4 substeps/yr)
+    debris_lifetime_yr, _ = compute_natural_deorbit_lifetime_yr(
+        altitude_km, f107_sfu, kp_index, ballistic_coeff_kg_m2=28.0, max_years=200.0
+    )
+    lambda_drag = min(0.42, 1.0 / max(1.5, debris_lifetime_yr))
+    lambda_sat_drag = min(0.30, 1.0 / max(2.0, nat_lifetime_yr))
+
+    shell_vol_km3 = 4.0 * math.pi * (r_km ** 2) * KESSLER_SHELL_THICKNESS_KM
+    v_rel_km_yr = KESSLER_MEAN_REL_VELOCITY_KM_S * SECONDS_PER_YEAR
+    kappa = (KESSLER_COLLISION_CROSS_SECTION_KM2 * v_rel_km_yr) / shell_vol_km3
+
+    # Upper-shell debris rain-down flux entering the target LEO bin (ESA MASTER / NASA ORDEM baseline)
+    upper_shell_raindown = initial_debris_count * 0.065 * math.exp(-abs(altitude_km - 550.0) / 420.0)
+    raindown_mitigated = upper_shell_raindown * 0.48
+
+    nd_act = float(initial_debris_count)
+    nd_mit = float(initial_debris_count)
+    derelict_act = 0.0
+    derelict_mit = 0.0
+    cum_col_act = 0.0
+    cum_col_mit = 0.0
+
+    pmd_mit = max(post_mission_disposal_rate, 0.99)
+    lambda_drag_mit = max(lambda_drag * 1.18, 0.032)
+
+    trajectory: List[KesslerYearPoint] = [
+        KesslerYearPoint(
+            year=0,
+            debris_active_policy=round(nd_act, 1),
+            debris_mitigated_fcc=round(nd_mit, 1),
+            cumulative_collisions_active=0.0,
+            cumulative_collisions_mitigated=0.0,
+        )
+    ]
+
+    substeps = 4
+    dt = 1.0 / substeps
+    max_debris_cap = 250000.0
+
+    for yr in range(1, 51):
+        for _ in range(substeps):
+            # Active Policy Shell Dynamics
+            derelict_in_act = launch_cadence_per_year * (1.0 - post_mission_disposal_rate)
+            derelict_act = max(0.0, derelict_act + dt * (derelict_in_act - lambda_sat_drag * derelict_act))
+            col_rate_act = kappa * (
+                0.30 * active_satellites * nd_act
+                + 1.0 * derelict_act * nd_act
+                + 0.12 * nd_act * nd_act
+            )
+            ops_debris_act = 0.45 * launch_cadence_per_year * (1.0 - post_mission_disposal_rate)
+            dnd_act = (
+                col_rate_act * KESSLER_FRAGMENTS_PER_BREAKUP
+                + ops_debris_act
+                + upper_shell_raindown
+                - lambda_drag * nd_act
+            )
+            nd_act = min(max_debris_cap, max(50.0, nd_act + dt * dnd_act))
+            cum_col_act += dt * col_rate_act
+
+            # Mitigated FCC 99% PMD + Active CAM + Active Debris Remediation Baseline
+            derelict_in_mit = launch_cadence_per_year * (1.0 - pmd_mit)
+            derelict_mit = max(0.0, derelict_mit + dt * (derelict_in_mit - max(lambda_sat_drag, 0.05) * derelict_mit))
+            col_rate_mit = kappa * (
+                0.08 * active_satellites * nd_mit
+                + 1.0 * derelict_mit * nd_mit
+                + 0.07 * nd_mit * nd_mit
+            )
+            ops_debris_mit = 0.45 * launch_cadence_per_year * (1.0 - pmd_mit)
+            dnd_mit = (
+                col_rate_mit * KESSLER_FRAGMENTS_PER_BREAKUP
+                + ops_debris_mit
+                + raindown_mitigated
+                - lambda_drag_mit * nd_mit
+            )
+            nd_mit = min(nd_act, max(50.0, nd_mit + dt * dnd_mit))
+            cum_col_mit += dt * col_rate_mit
+
+        trajectory.append(
+            KesslerYearPoint(
+                year=yr,
+                debris_active_policy=round(nd_act, 1),
+                debris_mitigated_fcc=round(nd_mit, 1),
+                cumulative_collisions_active=round(cum_col_act, 3),
+                cumulative_collisions_mitigated=round(cum_col_mit, 3),
+            )
+        )
+
+    growth_ratio = nd_act / float(initial_debris_count)
+    if growth_ratio <= 1.05:
+        kessler_regime = "SELF_CLEANING"
+    elif growth_ratio <= 1.75:
+        kessler_regime = "ELEVATED_GROWTH"
+    else:
+        kessler_regime = "SUPERCRITICAL_CASCADE"
+
+    return SolarDragKesslerResult(
+        altitude_km=altitude_km,
+        f107_sfu=f107_sfu,
+        kp_index=kp_index,
+        noaa_storm_scale=noaa_scale,
+        ballistic_coeff_kg_m2=ballistic_coeff_kg_m2,
+        wet_mass_kg=wet_mass_kg,
+        isp_s=isp_s,
+        exospheric_temp_k=t_exo,
+        thermospheric_density_kg_m3=rho,
+        effective_scale_height_km=eff_scale_km,
+        drag_acceleration_m_s2=drag_accel,
+        altitude_decay_m_per_day=decay_m_day,
+        altitude_decay_km_per_month=decay_km_month,
+        station_keeping_dv_m_s_month=sk_dv_month,
+        station_keeping_dv_m_s_year=sk_dv_year,
+        annual_sk_propellant_kg=annual_sk_prop_kg,
+        natural_deorbit_lifetime_yr=nat_lifetime_yr,
+        deorbit_lifetime_capped=capped,
+        fcc_5yr_compliant=fcc_compliant,
+        active_deorbit_dv_m_s=deorbit_dv_m_s,
+        active_deorbit_propellant_kg=deorbit_prop_kg,
+        initial_debris_count=initial_debris_count,
+        active_satellites=active_satellites,
+        post_mission_disposal_rate=post_mission_disposal_rate,
+        launch_cadence_per_year=launch_cadence_per_year,
+        debris_year_50_active=round(nd_act, 1),
+        debris_year_50_mitigated=round(nd_mit, 1),
+        cumulative_breakups_50yr_active=round(cum_col_act, 3),
+        cumulative_breakups_50yr_mitigated=round(cum_col_mit, 3),
+        kessler_growth_ratio=round(growth_ratio, 4),
+        kessler_regime=kessler_regime,
+        trajectory=trajectory,
+    )
+
+
+def solar_drag_to_dict(result: SolarDragKesslerResult) -> Dict[str, Any]:
     return asdict(result)
