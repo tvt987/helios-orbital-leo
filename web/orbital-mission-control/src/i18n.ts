@@ -191,6 +191,13 @@ export interface MissionCopy {
   outside3Sigma: string;
   footerSpecs: string;
   footerArchitect: string;
+  shortcutTitle: string;
+  shortcutTabs: string;
+  shortcutPlayPause: string;
+  shortcutResetCam: string;
+  shortcutLang: string;
+  shortcutLegend: string;
+  shortcutClose: string;
 }
 
 export const COPY: Record<Locale, MissionCopy> = {
@@ -381,6 +388,13 @@ export const COPY: Record<Locale, MissionCopy> = {
     footerSpecs:
       "HELIOS-ORBITAL-LEO v3.0.0 · WGS84 GM=398600.4418 KM^3/S^2 · ITU-R P.838 & DVB-S2X · 100% DETERMINISTIC PARITY (PYTHON 3.12 / TYPESCRIPT)",
     footerArchitect: "ARCHITECTED BY TRUONG VAN TINH (GITHUB.COM/TVT987)",
+    shortcutTitle: "MISSION CONTROL SHORTCUTS",
+    shortcutTabs: "Switch Tabs",
+    shortcutPlayPause: "Play / Pause 3D",
+    shortcutResetCam: "Reset Camera",
+    shortcutLang: "Toggle EN / VI",
+    shortcutLegend: "Shortcut Legend",
+    shortcutClose: "ESC",
   },
   VI: {
     brandKicker: "HELIOS ORBITAL FDS // BẢN SAO SỐ CƠ HỌC QUỸ ĐẠO LEO v3.0",
@@ -569,5 +583,12 @@ export const COPY: Record<Locale, MissionCopy> = {
     footerSpecs:
       "HELIOS-ORBITAL-LEO v3.0.0 · WGS84 GM=398600.4418 KM^3/S^2 · ITU-R P.838 & DVB-S2X · TƯƠNG ĐƯƠNG SỐ HỌC 100% (PYTHON 3.12 / TYPESCRIPT)",
     footerArchitect: "KIẾN TRÚC BỞI TRƯƠNG VĂN TÌNH (GITHUB.COM/TVT987)",
+    shortcutTitle: "PHÍM TẮT ĐIỀU KHIỂN QUỸ ĐẠO",
+    shortcutTabs: "Chuyển Tab",
+    shortcutPlayPause: "Chạy / Dừng 3D",
+    shortcutResetCam: "Đặt lại Camera",
+    shortcutLang: "Đổi EN / VI",
+    shortcutLegend: "Bảng phím tắt",
+    shortcutClose: "ESC",
   },
 };

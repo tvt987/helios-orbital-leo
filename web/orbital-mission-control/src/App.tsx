@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useMemo, useState } from "react";
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import {
   STATION_LIST,
   assessConjunctionAndAvoidance,
@@ -76,6 +76,9 @@ export const App: React.FC = () => {
   const [cameraMode, setCameraMode] = useState<CameraMode>("ORBIT");
   const [showIslMesh, setShowIslMesh] = useState<boolean>(true);
   const [showDebrisShell, setShowDebrisShell] = useState<boolean>(true);
+  const [cameraResetTick, setCameraResetTick] = useState<number>(0);
+  const [showShortcuts, setShowShortcuts] = useState<boolean>(false);
+  const lastActiveWarpRef = useRef<number>(30);
 
   // Tab 02: Kessler Debris Conjunction & Burn Lab State
   const [targetSatId, setTargetSatId] = useState<string>("HEL-01-03");
@@ -109,16 +112,73 @@ export const App: React.FC = () => {
   const totalSats = numPlanes * satsPerPlane;
 
   useEffect(() => {
+    if (timeWarp > 0) {
+      lastActiveWarpRef.current = timeWarp;
+    }
     if (timeWarp === 0) return;
     let lastTs = performance.now();
+    const onVisibility = () => {
+      lastTs = performance.now();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       const now = performance.now();
-      const dtSec = (now - lastTs) / 1000;
+      const dtSec = Math.min((now - lastTs) / 1000, 0.2);
       lastTs = now;
       setEpochSeconds((prev) => (prev + dtSec * timeWarp) % 86400);
     }, 66);
-    return () => window.clearInterval(timer);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.clearInterval(timer);
+    };
   }, [timeWarp]);
+
+  const togglePlayPause = () => {
+    setTimeWarp((prev) => (prev === 0 ? lastActiveWarpRef.current || 30 : 0));
+  };
+
+  useEffect(() => {
+    const TAB_ORDER: readonly WorkbenchTab[] = [
+      "ROUTING",
+      "CONJUNCTION",
+      "TELEMETRY",
+      "SOLAR_STORM",
+      "LINK_BUDGET",
+    ];
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key >= "1" && e.key <= "5") {
+        const nextTab = TAB_ORDER[Number(e.key) - 1];
+        if (nextTab) setActiveTab(nextTab);
+      } else if (e.code === "Space" || e.key === " ") {
+        e.preventDefault();
+        setTimeWarp((prev) => (prev === 0 ? lastActiveWarpRef.current || 30 : 0));
+      } else if (e.key === "r" || e.key === "R") {
+        setCameraMode("ORBIT");
+        setCameraResetTick((c) => c + 1);
+      } else if (e.key === "l" || e.key === "L") {
+        setLocale((prev) => (prev === "EN" ? "VI" : "EN"));
+      } else if (e.key === "?") {
+        setShowShortcuts((s) => !s);
+      } else if (e.key === "Escape") {
+        setShowShortcuts(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const safeTargetSatId = useMemo(() => {
     const pMatch = targetSatId.match(/^HEL-(\d+)-(\d+)$/);
@@ -348,6 +408,17 @@ export const App: React.FC = () => {
               <span className="status-dot" />
               {statusText}
             </div>
+
+            <button
+              type="button"
+              data-testid="shortcuts-toggle-btn"
+              onClick={() => setShowShortcuts((s) => !s)}
+              aria-expanded={showShortcuts}
+              title={t.shortcutLegend}
+              className={`hud-btn ${showShortcuts ? "active" : ""}`}
+            >
+              ?
+            </button>
           </div>
         </div>
 
@@ -464,6 +535,8 @@ export const App: React.FC = () => {
             onToggleDebrisShell={() => setShowDebrisShell((v) => !v)}
             timeWarp={timeWarp}
             onTimeWarpChange={setTimeWarp}
+            cameraResetTick={cameraResetTick}
+            onTogglePause={togglePlayPause}
           />
         </Suspense>
 
@@ -821,7 +894,7 @@ export const App: React.FC = () => {
       </main>
 
       {/* Secondary Analytical Telemetry Stage: Lazy-Loaded Crisp SVG Charts */}
-      <section className="analytics-grid" aria-label="Analytical Visualizations">
+      <section className="analytics-grid cv-auto" aria-label="Analytical Visualizations">
         <Suspense fallback={<MissionSkeleton label={t.loadingAnalytics} minHeight={340} />}>
           <LatencyComparisonChart
             t={t}
@@ -843,6 +916,48 @@ export const App: React.FC = () => {
         <span>{t.footerSpecs}</span>
         <span>{t.footerArchitect}</span>
       </footer>
+
+      {showShortcuts && (
+        <aside
+          data-testid="shortcut-legend-pill"
+          className="shortcut-popover"
+          aria-label={t.shortcutTitle}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid var(--hairline)", paddingBottom: 6 }}>
+            <span style={{ fontWeight: 700, color: "var(--ice)", fontSize: 10 }}>{t.shortcutTitle}</span>
+            <button
+              type="button"
+              onClick={() => setShowShortcuts(false)}
+              className="hud-btn"
+              style={{ padding: "2px 6px", fontSize: 9 }}
+            >
+              {t.shortcutClose}
+            </button>
+          </div>
+          <div className="shortcut-grid">
+            <div className="shortcut-row">
+              <span>{t.shortcutTabs}</span>
+              <kbd className="shortcut-kbd">1-5</kbd>
+            </div>
+            <div className="shortcut-row">
+              <span>{t.shortcutPlayPause}</span>
+              <kbd className="shortcut-kbd">Space</kbd>
+            </div>
+            <div className="shortcut-row">
+              <span>{t.shortcutResetCam}</span>
+              <kbd className="shortcut-kbd">R</kbd>
+            </div>
+            <div className="shortcut-row">
+              <span>{t.shortcutLang}</span>
+              <kbd className="shortcut-kbd">L</kbd>
+            </div>
+            <div className="shortcut-row" style={{ gridColumn: "1 / -1", borderTop: "1px solid var(--hairline)", paddingTop: 6 }}>
+              <span>{t.shortcutLegend}</span>
+              <kbd className="shortcut-kbd">?</kbd>
+            </div>
+          </div>
+        </aside>
+      )}
     </div>
   );
 };

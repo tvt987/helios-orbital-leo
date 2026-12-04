@@ -14,6 +14,27 @@ import { MissionCopy } from "../i18n";
 
 export type CameraMode = "ORBIT" | "POLAR" | "EQUATORIAL" | "CONJUNCTION";
 
+const CAMERA_PRESETS: Record<CameraMode, { phi: number; radius: number }> = {
+  ORBIT: { phi: 1.12, radius: 3.05 },
+  POLAR: { phi: 0.22, radius: 3.2 },
+  EQUATORIAL: { phi: Math.PI / 2, radius: 2.95 },
+  CONJUNCTION: { phi: 1.05, radius: 1.15 },
+};
+
+function disposeMaterialAndTextures(mat: THREE.Material): void {
+  for (const value of Object.values(mat)) {
+    if (
+      value &&
+      typeof value === "object" &&
+      "isTexture" in value &&
+      typeof (value as THREE.Texture).dispose === "function"
+    ) {
+      (value as THREE.Texture).dispose();
+    }
+  }
+  mat.dispose();
+}
+
 interface OrbitalScene3DProps {
   t: MissionCopy;
   constellation: ConstellationState;
@@ -33,6 +54,8 @@ interface OrbitalScene3DProps {
   onToggleDebrisShell: () => void;
   timeWarp: number;
   onTimeWarpChange: (warp: number) => void;
+  cameraResetTick?: number;
+  onTogglePause?: () => void;
 }
 
 function visualRadiusForAltitude(altitudeKm: number): number {
@@ -169,8 +192,11 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
   onToggleDebrisShell,
   timeWarp,
   onTimeWarpChange,
+  cameraResetTick = 0,
+  onTogglePause,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const fpsTextRef = useRef<HTMLSpanElement | null>(null);
   const [webglUnavailable, setWebglUnavailable] = useState(false);
   const [inspectedSatId, setInspectedSatId] = useState<string | null>(null);
 
@@ -187,6 +213,8 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
     cameraMode,
     showIslMesh,
     showDebrisShell,
+    paused: timeWarp === 0,
+    cameraResetTick,
   });
   liveStateRef.current = {
     constellation,
@@ -201,6 +229,8 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
     cameraMode,
     showIslMesh,
     showDebrisShell,
+    paused: timeWarp === 0,
+    cameraResetTick,
   };
 
   useEffect(() => {
@@ -519,6 +549,7 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
       const h = container.clientHeight || 520;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       renderer.setSize(w, h);
     };
     window.addEventListener("resize", onResize);
@@ -536,7 +567,24 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
     let burnAnim = liveStateRef.current.burnExecuted ? 1.0 : 0.0;
     let routeWaypoints: THREE.Vector3[] = [];
     let rafId = 0;
-    const clock = new THREE.Clock();
+    let disposed = false;
+    let isTabVisible = !document.hidden;
+    let isInViewport = true;
+    let lastTime = performance.now();
+    let elapsed = 0;
+    let lastResetTick = liveStateRef.current.cameraResetTick;
+    let fpsWindowStart = lastTime;
+    let fpsFrameCount = 0;
+
+    const reducedMotionQuery =
+      typeof window !== "undefined" && typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : null;
+    let reducedMotion = reducedMotionQuery?.matches ?? false;
+    const onMotionChange = (e: MediaQueryListEvent) => {
+      reducedMotion = e.matches;
+    };
+    reducedMotionQuery?.addEventListener?.("change", onMotionChange);
 
     const clearGroupGeometries = (group: THREE.Group) => {
       while (group.children.length > 0) {
@@ -553,14 +601,33 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
     const tempAtmosphereColor = new THREE.Color(0x38bdf8);
 
     const animate = () => {
+      if (disposed || !isTabVisible || !isInViewport) {
+        rafId = 0;
+        return;
+      }
       rafId = requestAnimationFrame(animate);
-      const dt = Math.min(clock.getDelta(), 0.05);
-      const elapsed = clock.elapsedTime;
+
+      const now = performance.now();
+      const dt = Math.min(Math.max((now - lastTime) / 1000, 0), 0.05);
+      lastTime = now;
+
       const st = liveStateRef.current;
+      if (st.cameraResetTick !== lastResetTick) {
+        lastResetTick = st.cameraResetTick;
+        camSpherical.targetTheta = 0.65;
+        camSpherical.targetPhi = CAMERA_PRESETS.ORBIT.phi;
+        camSpherical.targetRadius = CAMERA_PRESETS.ORBIT.radius;
+        camSpherical.targetLookAt.set(0, 0, 0);
+        camSpherical.lastMode = "ORBIT";
+      }
+
+      const simDt = st.paused || reducedMotion ? 0 : dt;
+      elapsed += simDt;
       const { constellation: c, routing: route } = st;
 
       const targetBurn = st.burnExecuted ? 1.0 : 0.0;
-      burnAnim += (targetBurn - burnAnim) * Math.min(1, dt * 2.8);
+      const burnAlpha = 1 - Math.exp(-3.2 * dt);
+      burnAnim += (targetBurn - burnAnim) * burnAlpha;
       if (Math.abs(targetBurn - burnAnim) < 0.002) burnAnim = targetBurn;
 
       // Dynamic geomagnetic storm atmosphere glow feedback (responds to Tab 04 Kp index!)
@@ -820,40 +887,33 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
 
       if (camSpherical.lastMode !== st.cameraMode) {
         camSpherical.lastMode = st.cameraMode;
-        if (st.cameraMode === "ORBIT") {
-          camSpherical.targetPhi = 1.12;
-          camSpherical.targetRadius = 3.05;
+        const preset = CAMERA_PRESETS[st.cameraMode] ?? CAMERA_PRESETS.ORBIT;
+        camSpherical.targetPhi = preset.phi;
+        camSpherical.targetRadius = preset.radius;
+        if (st.cameraMode !== "CONJUNCTION") {
           camSpherical.targetLookAt.set(0, 0, 0);
-        } else if (st.cameraMode === "POLAR") {
-          camSpherical.targetPhi = 0.22;
-          camSpherical.targetRadius = 3.2;
-          camSpherical.targetLookAt.set(0, 0, 0);
-        } else if (st.cameraMode === "EQUATORIAL") {
-          camSpherical.targetPhi = Math.PI / 2;
-          camSpherical.targetRadius = 2.95;
-          camSpherical.targetLookAt.set(0, 0, 0);
-        } else if (st.cameraMode === "CONJUNCTION") {
-          camSpherical.targetRadius = 1.15;
         }
       }
 
+      const camAlpha = 1 - Math.exp(-6.0 * dt);
+      const lookAlpha = 1 - Math.exp(-5.0 * dt);
       if (st.cameraMode === "CONJUNCTION") {
         const dir = targetSatPos.clone().normalize();
         const desiredCam = targetSatPos
           .clone()
           .addScaledVector(dir, 0.85)
           .add(new THREE.Vector3(0.32, 0.28, 0.32));
-        camera.position.lerp(desiredCam, Math.min(1, dt * 4.2));
-        camSpherical.lookAt.lerp(targetSatPos, Math.min(1, dt * 5.0));
+        camera.position.lerp(desiredCam, 1 - Math.exp(-4.5 * dt));
+        camSpherical.lookAt.lerp(targetSatPos, lookAlpha);
         camera.lookAt(camSpherical.lookAt);
       } else {
         if (!camSpherical.isDragging && st.cameraMode === "ORBIT") {
-          camSpherical.targetTheta += dt * 0.055;
+          camSpherical.targetTheta += simDt * 0.055;
         }
-        camSpherical.theta += (camSpherical.targetTheta - camSpherical.theta) * Math.min(1, dt * 6);
-        camSpherical.phi += (camSpherical.targetPhi - camSpherical.phi) * Math.min(1, dt * 6);
-        camSpherical.radius += (camSpherical.targetRadius - camSpherical.radius) * Math.min(1, dt * 6);
-        camSpherical.lookAt.lerp(camSpherical.targetLookAt, Math.min(1, dt * 5));
+        camSpherical.theta += (camSpherical.targetTheta - camSpherical.theta) * camAlpha;
+        camSpherical.phi += (camSpherical.targetPhi - camSpherical.phi) * camAlpha;
+        camSpherical.radius += (camSpherical.targetRadius - camSpherical.radius) * camAlpha;
+        camSpherical.lookAt.lerp(camSpherical.targetLookAt, lookAlpha);
 
         const sinPhi = Math.sin(camSpherical.phi);
         camera.position.set(
@@ -865,64 +925,112 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
       }
 
       renderer.render(scene, camera);
+
+      // Throttled 500ms FPS / Frame-Time telemetry pill update (zero 60Hz React re-renders)
+      fpsFrameCount += 1;
+      const windowMs = now - fpsWindowStart;
+      if (windowMs >= 500) {
+        const fps = Math.round((fpsFrameCount * 1000) / windowMs);
+        const frameMs = windowMs / Math.max(1, fpsFrameCount);
+        if (fpsTextRef.current) {
+          fpsTextRef.current.textContent = st.paused
+            ? `PAUSED | ${frameMs.toFixed(1)} ms`
+            : `${fps} FPS | ${frameMs.toFixed(1)} ms`;
+        }
+        fpsWindowStart = now;
+        fpsFrameCount = 0;
+      }
     };
 
-    animate();
+    const syncLoopState = () => {
+      const shouldRun = isTabVisible && isInViewport && !disposed;
+      if (shouldRun && !rafId) {
+        lastTime = performance.now();
+        fpsWindowStart = lastTime;
+        fpsFrameCount = 0;
+        rafId = requestAnimationFrame(animate);
+      } else if (!shouldRun && rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const onVisibilityChange = () => {
+      isTabVisible = !document.hidden;
+      syncLoopState();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    let observer: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== "undefined") {
+      observer = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0];
+          if (!entry) return;
+          isInViewport = entry.isIntersecting;
+          syncLoopState();
+        },
+        { threshold: 0.05 }
+      );
+      observer.observe(container);
+    }
+
+    syncLoopState();
 
     return () => {
-      cancelAnimationFrame(rafId);
+      disposed = true;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      observer?.disconnect();
       renderer.domElement.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
       renderer.domElement.removeEventListener("wheel", onWheel);
       window.removeEventListener("resize", onResize);
+      reducedMotionQuery?.removeEventListener?.("change", onMotionChange);
+      scene.traverse((obj) => {
+        const renderable = obj as THREE.Mesh | THREE.Line | THREE.Points;
+        if (renderable.geometry && typeof renderable.geometry.dispose === "function") {
+          renderable.geometry.dispose();
+        }
+        const mat = renderable.material as THREE.Material | THREE.Material[] | undefined;
+        if (Array.isArray(mat)) {
+          mat.forEach(disposeMaterialAndTextures);
+        } else if (mat) {
+          disposeMaterialAndTextures(mat);
+        }
+      });
       clearGroupGeometries(orbitRingsGroup);
       clearGroupGeometries(avoidanceOrbitGroup);
       clearGroupGeometries(islMeshGroup);
       clearGroupGeometries(activeRouteGroup);
       clearGroupGeometries(fiberArcGroup);
       clearGroupGeometries(graticuleGroup);
-      starGeo.dispose();
-      starMat.dispose();
-      earthGeo.dispose();
-      earthMat.dispose();
-      atmosphereGeo.dispose();
-      atmosphereMat.dispose();
-      graticuleMaterials.forEach((m) => m.dispose());
-      ringMat.dispose();
-      debrisBeltMat.dispose();
-      raisedRingMat.dispose();
-      islMeshMat.dispose();
-      routeLineMat.dispose();
-      tubeUplinkMat.dispose();
-      tubeIslMat.dispose();
-      fiberDashMat.dispose();
-      alarmCoreGeo.dispose();
-      alarmCoreMat.dispose();
-      alarmWireGeo.dispose();
-      alarmWireMat.dispose();
-      thrusterGeo.dispose();
-      thrusterMat.dispose();
-      inspectRingGeo.dispose();
-      inspectRingMat.dispose();
-      threatDebrisGeo.dispose();
-      threatDebrisMat.dispose();
-      threatVectorGeo.dispose();
-      threatVectorMat.dispose();
-      pulseGeo.dispose();
-      pulseMat.dispose();
-      satGeo.dispose();
-      satMatNominal.dispose();
-      satMatRoute.dispose();
-      satMatAlert.dispose();
-      satMatSafe.dispose();
-      satMatInspected.dispose();
-      stationGeo.dispose();
-      stationMatBase.dispose();
-      stationMatOrigin.dispose();
-      stationMatDest.dispose();
-      debrisGeo.dispose();
-      debrisMat.dispose();
+      [
+        ...graticuleMaterials,
+        ringMat,
+        debrisBeltMat,
+        raisedRingMat,
+        islMeshMat,
+        routeLineMat,
+        tubeUplinkMat,
+        tubeIslMat,
+        fiberDashMat,
+        satMatNominal,
+        satMatRoute,
+        satMatAlert,
+        satMatSafe,
+        satMatInspected,
+        stationMatBase,
+        stationMatOrigin,
+        stationMatDest,
+        debrisMat,
+      ].forEach(disposeMaterialAndTextures);
+      [satGeo, stationGeo, debrisGeo].forEach((g) => g.dispose());
+      scene.clear();
       renderer.dispose();
     };
   }, []);
@@ -946,9 +1054,37 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
           {t.viewportTitlePrefix} {constellation.inclinationDeg.toFixed(0)}DEG:{" "}
           {constellation.totalSats}/{constellation.numPlanes}/{constellation.phasingFactor}
         </span>
-        <span className="panel-subtitle">
-          {t.viewportHint} · T+{constellation.epochSeconds.toFixed(0)}S
-        </span>
+        <div style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <span className="panel-subtitle">
+            {t.viewportHint} · T+{constellation.epochSeconds.toFixed(0)}S
+          </span>
+          <button
+            type="button"
+            onClick={onTogglePause}
+            data-testid="fps-telemetry-pill"
+            title="Toggle 3D Stage (Space)"
+            className="hud-btn"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              borderColor: timeWarp === 0 ? "var(--gold)" : "var(--hairline-emerald)",
+              color: timeWarp === 0 ? "var(--gold)" : "var(--emerald)",
+              padding: "3px 8px",
+            }}
+          >
+            <span
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: "50%",
+                background: timeWarp === 0 ? "var(--gold)" : "var(--emerald)",
+                display: "inline-block",
+              }}
+            />
+            <span ref={fpsTextRef}>{timeWarp === 0 ? "PAUSED | 0.0 ms" : "60 FPS | 16.7 ms"}</span>
+          </button>
+        </div>
       </div>
 
       {/* Dedicated Docked Controls Toolbar — Keeps 3D Earth 100% Unobstructed on Desktop & Mobile */}
