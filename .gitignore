@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# Node / Frontend
+node_modules/
+web/orbital-mission-control/dist/
+*.local
+.DS_Store
+
+# Logs & Coverage
+*.log
+coverage/
+.coverage
+htmlcov/

@@ -1,0 +1,192 @@
+"""FastAPI service exposing deterministic Helios LEO astrodynamics,
+Optical ISL Dijkstra routing, and Kessler debris avoidance burn planning.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+from typing import Any, Dict, List, Optional
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+from app.astrodynamics import (
+    GM_EARTH,
+    GROUND_STATIONS,
+    R_EARTH,
+    assess_conjunction_and_avoidance,
+    conjunction_to_dict,
+    constellation_to_dict,
+    generate_tle_catalog,
+    generate_walker_delta_constellation,
+    route_isl_vs_fiber,
+    routing_to_dict,
+)
+
+app = FastAPI(
+    title="Helios Orbital LEO Astrodynamics Engine",
+    version="1.0.0",
+    description=(
+        "Deterministic Walker-Delta LEO satellite constellation solver, "
+        "Optical Inter-Satellite Laser Link (ISL) Dijkstra router, "
+        "and Kessler debris Foster 2D / Hohmann avoidance burn engine."
+    ),
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+class RoutingRequest(BaseModel):
+    origin_id: str = Field("NYC", description="Origin ground station IATA-style code (NYC, LON, FRA, SIN, SGN, TYO, SYD)")
+    destination_id: str = Field("TYO", description="Destination ground station code")
+    altitude_km: float = Field(550.0, ge=200.0, le=2000.0)
+    inclination_deg: float = Field(53.0, ge=10.0, le=110.0)
+    total_sats: int = Field(72, ge=12, le=240)
+    num_planes: int = Field(6, ge=2, le=24)
+    phasing_factor: int = Field(1, ge=0, le=23)
+    epoch_seconds: float = Field(0.0, ge=0.0)
+
+
+class ConjunctionAvoidanceRequest(BaseModel):
+    sat_id: str = Field("HEL-01-03", description="Protected LEO satellite identifier")
+    debris_id: str = Field("COSMOS-1408-DEB-01", description="Threatening Kessler debris fragment")
+    altitude_km: float = Field(550.0, ge=200.0, le=2000.0)
+    miss_radial_m: float = Field(60.0, ge=-50000.0, le=50000.0)
+    miss_intrack_m: float = Field(60.0, ge=-50000.0, le=50000.0)
+    hard_body_radius_m: float = Field(15.0, gt=0.0, le=500.0)
+    sigma_radial_m: float = Field(45.0, gt=0.0, le=5000.0)
+    sigma_intrack_m: float = Field(120.0, gt=0.0, le=5000.0)
+    relative_velocity_km_s: float = Field(11.4, gt=0.1, le=20.0)
+    delta_altitude_km: float = Field(2.5, gt=0.0, le=50.0)
+    lead_orbits: float = Field(0.5, ge=0.5, le=5.0)
+    wet_mass_kg: float = Field(260.0, gt=1.0, le=10000.0)
+    isp_s: float = Field(230.0, gt=10.0, le=5000.0)
+    tca_iso: str = Field("2026-12-04T06:42:18.400Z")
+
+
+@app.get("/health")
+def health_check() -> Dict[str, Any]:
+    return {
+        "status": "NOMINAL",
+        "service": "helios-orbital-engine",
+        "version": "1.0.0",
+        "constants": {
+            "gm_earth_km3_s2": GM_EARTH,
+            "r_earth_km": R_EARTH,
+        },
+        "ground_stations": len(GROUND_STATIONS),
+    }
+
+
+@app.get("/api/v1/stations")
+def list_ground_stations() -> List[Dict[str, Any]]:
+    return [asdict(station) for station in GROUND_STATIONS.values()]
+
+
+@app.get("/api/v1/constellation/state")
+def get_constellation_state(
+    altitude_km: float = Query(550.0, ge=200.0, le=2000.0),
+    inclination_deg: float = Query(53.0, ge=10.0, le=110.0),
+    total_sats: int = Query(72, ge=12, le=240),
+    num_planes: int = Query(6, ge=2, le=24),
+    phasing_factor: int = Query(1, ge=0, le=23),
+    epoch_seconds: float = Query(0.0, ge=0.0),
+    maneuvered_sat_id: Optional[str] = Query(None),
+    maneuver_delta_alt_km: float = Query(0.0, ge=0.0, le=50.0),
+) -> Dict[str, Any]:
+    try:
+        state = generate_walker_delta_constellation(
+            altitude_km=altitude_km,
+            inclination_deg=inclination_deg,
+            total_sats=total_sats,
+            num_planes=num_planes,
+            phasing_factor=phasing_factor,
+            epoch_seconds=epoch_seconds,
+            maneuvered_sat_id=maneuvered_sat_id,
+            maneuver_delta_alt_km=maneuver_delta_alt_km,
+        )
+        return constellation_to_dict(state)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/routing/isl-vs-fiber")
+def compute_isl_vs_fiber(payload: RoutingRequest) -> Dict[str, Any]:
+    try:
+        result = route_isl_vs_fiber(
+            origin_id=payload.origin_id,
+            destination_id=payload.destination_id,
+            altitude_km=payload.altitude_km,
+            inclination_deg=payload.inclination_deg,
+            total_sats=payload.total_sats,
+            num_planes=payload.num_planes,
+            phasing_factor=payload.phasing_factor,
+            epoch_seconds=payload.epoch_seconds,
+        )
+        return routing_to_dict(result)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/conjunction/avoidance-burn")
+def compute_conjunction_avoidance(payload: ConjunctionAvoidanceRequest) -> Dict[str, Any]:
+    try:
+        result = assess_conjunction_and_avoidance(
+            sat_id=payload.sat_id,
+            debris_id=payload.debris_id,
+            altitude_km=payload.altitude_km,
+            miss_radial_m=payload.miss_radial_m,
+            miss_intrack_m=payload.miss_intrack_m,
+            hard_body_radius_m=payload.hard_body_radius_m,
+            sigma_radial_m=payload.sigma_radial_m,
+            sigma_intrack_m=payload.sigma_intrack_m,
+            relative_velocity_km_s=payload.relative_velocity_km_s,
+            delta_altitude_km=payload.delta_altitude_km,
+            lead_orbits=payload.lead_orbits,
+            wet_mass_kg=payload.wet_mass_kg,
+            isp_s=payload.isp_s,
+            tca_iso=payload.tca_iso,
+        )
+        return conjunction_to_dict(result)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/ephemeris/tle")
+def get_tle_ephemeris(
+    altitude_km: float = Query(550.0, ge=200.0, le=2000.0),
+    inclination_deg: float = Query(53.0, ge=10.0, le=110.0),
+    total_sats: int = Query(72, ge=12, le=240),
+    num_planes: int = Query(6, ge=2, le=24),
+    phasing_factor: int = Query(1, ge=0, le=23),
+    epoch_seconds: float = Query(0.0, ge=0.0),
+    maneuvered_sat_id: Optional[str] = Query(None),
+    maneuver_delta_alt_km: float = Query(0.0, ge=0.0, le=50.0),
+) -> Dict[str, Any]:
+    try:
+        state = generate_walker_delta_constellation(
+            altitude_km=altitude_km,
+            inclination_deg=inclination_deg,
+            total_sats=total_sats,
+            num_planes=num_planes,
+            phasing_factor=phasing_factor,
+            epoch_seconds=epoch_seconds,
+            maneuvered_sat_id=maneuvered_sat_id,
+            maneuver_delta_alt_km=maneuver_delta_alt_km,
+        )
+        tle_entries = generate_tle_catalog(state)
+        return {
+            "constellation": f"WALKER-DELTA {inclination_deg:.1f}:{total_sats}/{num_planes}/{phasing_factor}",
+            "altitude_km": altitude_km,
+            "count": len(tle_entries),
+            "catalog": tle_entries,
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

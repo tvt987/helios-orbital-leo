@@ -1,0 +1,492 @@
+openapi: 3.1.0
+info:
+  title: Helios Orbital LEO Astrodynamics Engine API
+  version: 1.0.0
+  description: >
+    Deterministic Walker-Delta LEO satellite constellation solver, Optical Inter-Satellite Laser Link (ISL)
+    Dijkstra shortest-path router vs subsea optical fiber baseline, Foster-1992 2D B-plane Kessler debris
+    conjunction assessment, Hohmann/Tsiolkovsky avoidance burn calculator, and NORAD TLE / CCSDS CDM export.
+  contact:
+    name: Truong Van Tinh
+    url: https://github.com/tvt987/helios-orbital-leo
+servers:
+  - url: http://localhost:8080
+    description: Local FastAPI Orbital Engine
+paths:
+  /health:
+    get:
+      summary: Service health and WGS84 astrodynamics constants
+      operationId: healthCheck
+      responses:
+        "200":
+          description: Service nominal status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: NOMINAL
+                  service:
+                    type: string
+                    example: helios-orbital-engine
+                  version:
+                    type: string
+                    example: 1.0.0
+                  ground_stations:
+                    type: integer
+                    example: 7
+  /api/v1/stations:
+    get:
+      summary: List global optical gateway ground stations
+      operationId: listGroundStations
+      responses:
+        "200":
+          description: Array of global gateway ground stations
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/GroundStation"
+  /api/v1/constellation/state:
+    get:
+      summary: Generate deterministic Walker-Delta LEO constellation state, ISL mesh, and debris catalog
+      operationId: getConstellationState
+      parameters:
+        - name: altitude_km
+          in: query
+          schema:
+            type: number
+            default: 550.0
+            minimum: 200.0
+            maximum: 2000.0
+        - name: inclination_deg
+          in: query
+          schema:
+            type: number
+            default: 53.0
+            minimum: 10.0
+            maximum: 110.0
+        - name: total_sats
+          in: query
+          schema:
+            type: integer
+            default: 72
+            minimum: 12
+            maximum: 240
+        - name: num_planes
+          in: query
+          schema:
+            type: integer
+            default: 6
+            minimum: 2
+            maximum: 24
+        - name: phasing_factor
+          in: query
+          schema:
+            type: integer
+            default: 1
+            minimum: 0
+            maximum: 23
+        - name: epoch_seconds
+          in: query
+          schema:
+            type: number
+            default: 0.0
+            minimum: 0.0
+        - name: maneuvered_sat_id
+          in: query
+          required: false
+          schema:
+            type: string
+            nullable: true
+        - name: maneuver_delta_alt_km
+          in: query
+          schema:
+            type: number
+            default: 0.0
+            minimum: 0.0
+            maximum: 50.0
+      responses:
+        "200":
+          description: Full ECI constellation state, Keplerian metrics, ISL links, and debris shell
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConstellationState"
+        "400":
+          description: Invalid Walker-Delta shell configuration
+  /api/v1/routing/isl-vs-fiber:
+    post:
+      summary: Compute Dijkstra Optical ISL shortest-path RTT vs Subsea SMF-28 Optical Fiber RTT
+      operationId: computeIslVsFiber
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RoutingRequest"
+      responses:
+        "200":
+          description: Hop-by-hop laser optical path and subsea fiber RTT benchmark
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoutingComparison"
+        "400":
+          description: Invalid station code or geometry
+  /api/v1/conjunction/avoidance-burn:
+    post:
+      summary: Assess Kessler debris conjunction Pc and compute Hohmann/Phasing CAM Delta-V & Tsiolkovsky propellant
+      operationId: computeConjunctionAvoidance
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConjunctionAvoidanceRequest"
+      responses:
+        "200":
+          description: Pre/post burn Foster 2D Pc, Hohmann Delta-V, propellant mass, and CCSDS CDM JSON
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConjunctionAvoidanceResult"
+        "400":
+          description: Invalid conjunction or propulsion parameter
+  /api/v1/ephemeris/tle:
+    get:
+      summary: Export checksummed 69-char NORAD Two-Line Element (TLE) ephemeris catalog
+      operationId: getTleEphemeris
+      parameters:
+        - name: altitude_km
+          in: query
+          schema:
+            type: number
+            default: 550.0
+        - name: inclination_deg
+          in: query
+          schema:
+            type: number
+            default: 53.0
+        - name: total_sats
+          in: query
+          schema:
+            type: integer
+            default: 72
+        - name: num_planes
+          in: query
+          schema:
+            type: integer
+            default: 6
+        - name: phasing_factor
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: epoch_seconds
+          in: query
+          schema:
+            type: number
+            default: 0.0
+      responses:
+        "200":
+          description: NORAD TLE ephemeris catalog
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  constellation:
+                    type: string
+                  altitude_km:
+                    type: number
+                  count:
+                    type: integer
+                  catalog:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/TLEEntry"
+components:
+  schemas:
+    GroundStation:
+      type: object
+      required: [id, name, country, lat_deg, lon_deg]
+      properties:
+        id:
+          type: string
+          example: NYC
+        name:
+          type: string
+          example: New York
+        country:
+          type: string
+          example: USA
+        lat_deg:
+          type: number
+          example: 40.7128
+        lon_deg:
+          type: number
+          example: -74.006
+    KeplerianMetrics:
+      type: object
+      properties:
+        altitude_km:
+          type: number
+        semi_major_axis_km:
+          type: number
+        orbital_velocity_km_s:
+          type: number
+        orbital_period_s:
+          type: number
+        orbital_period_min:
+          type: number
+        mean_motion_rad_s:
+          type: number
+        revs_per_day:
+          type: number
+        max_isl_los_km:
+          type: number
+    SatelliteState:
+      type: object
+      properties:
+        sat_id:
+          type: string
+        norad_id:
+          type: integer
+        plane_index:
+          type: integer
+        slot_index:
+          type: integer
+        altitude_km:
+          type: number
+        inclination_deg:
+          type: number
+        raan_deg:
+          type: number
+        arg_lat_deg:
+          type: number
+        eci_km:
+          type: array
+          items:
+            type: number
+          minItems: 3
+          maxItems: 3
+        velocity_km_s:
+          type: array
+          items:
+            type: number
+          minItems: 3
+          maxItems: 3
+        speed_km_s:
+          type: number
+        lat_deg:
+          type: number
+        lon_deg:
+          type: number
+        is_maneuvered:
+          type: boolean
+    ConstellationState:
+      type: object
+      properties:
+        altitude_km:
+          type: number
+        inclination_deg:
+          type: number
+        total_sats:
+          type: integer
+        num_planes:
+          type: integer
+        phasing_factor:
+          type: integer
+        epoch_seconds:
+          type: number
+        connected_components:
+          type: integer
+        keplerian:
+          $ref: "#/components/schemas/KeplerianMetrics"
+        satellites:
+          type: array
+          items:
+            $ref: "#/components/schemas/SatelliteState"
+    RoutingRequest:
+      type: object
+      required: [origin_id, destination_id]
+      properties:
+        origin_id:
+          type: string
+          default: NYC
+        destination_id:
+          type: string
+          default: TYO
+        altitude_km:
+          type: number
+          default: 550.0
+        inclination_deg:
+          type: number
+          default: 53.0
+        total_sats:
+          type: integer
+          default: 72
+        num_planes:
+          type: integer
+          default: 6
+        phasing_factor:
+          type: integer
+          default: 1
+        epoch_seconds:
+          type: number
+          default: 0.0
+    RouteHop:
+      type: object
+      properties:
+        from_node:
+          type: string
+        to_node:
+          type: string
+        link_type:
+          type: string
+          enum: [UPLINK, ISL_INTRA, ISL_CROSS, DOWNLINK]
+        distance_km:
+          type: number
+        one_way_ms:
+          type: number
+    RoutingComparison:
+      type: object
+      properties:
+        origin:
+          $ref: "#/components/schemas/GroundStation"
+        destination:
+          $ref: "#/components/schemas/GroundStation"
+        great_circle_km:
+          type: number
+        subsea_fiber_km:
+          type: number
+        fiber_speed_km_s:
+          type: number
+        fiber_rtt_ms:
+          type: number
+        leo_total_path_km:
+          type: number
+        leo_rtt_ms:
+          type: number
+        leo_one_way_ms:
+          type: number
+        latency_savings_ms:
+          type: number
+        speedup_pct:
+          type: number
+        leo_beats_fiber:
+          type: boolean
+        hop_count:
+          type: integer
+        satellite_path:
+          type: array
+          items:
+            type: string
+        hops:
+          type: array
+          items:
+            $ref: "#/components/schemas/RouteHop"
+    ConjunctionAvoidanceRequest:
+      type: object
+      properties:
+        sat_id:
+          type: string
+          default: HEL-01-03
+        debris_id:
+          type: string
+          default: COSMOS-1408-DEB-01
+        altitude_km:
+          type: number
+          default: 550.0
+        miss_radial_m:
+          type: number
+          default: 60.0
+        miss_intrack_m:
+          type: number
+          default: 60.0
+        hard_body_radius_m:
+          type: number
+          default: 15.0
+        sigma_radial_m:
+          type: number
+          default: 45.0
+        sigma_intrack_m:
+          type: number
+          default: 120.0
+        relative_velocity_km_s:
+          type: number
+          default: 11.4
+        delta_altitude_km:
+          type: number
+          default: 2.5
+        lead_orbits:
+          type: number
+          default: 0.5
+        wet_mass_kg:
+          type: number
+          default: 260.0
+        isp_s:
+          type: number
+          default: 230.0
+        tca_iso:
+          type: string
+          default: "2026-12-04T06:42:18.400Z"
+    ConjunctionAvoidanceResult:
+      type: object
+      properties:
+        sat_id:
+          type: string
+        debris_id:
+          type: string
+        initial_altitude_km:
+          type: number
+        post_burn_altitude_km:
+          type: number
+        pre_burn_miss_km:
+          type: number
+        pre_burn_pc:
+          type: number
+        pre_burn_risk_level:
+          type: string
+          enum: [RED, AMBER, NOMINAL]
+        delta_v1_m_s:
+          type: number
+        delta_v2_m_s:
+          type: number
+        total_delta_v_m_s:
+          type: number
+        radial_shift_km:
+          type: number
+        along_track_shift_km:
+          type: number
+        post_burn_miss_km:
+          type: number
+        post_burn_pc:
+          type: number
+        post_burn_risk_level:
+          type: string
+          enum: [RED, AMBER, NOMINAL]
+        propellant_mass_kg:
+          type: number
+        propellant_mass_g:
+          type: number
+        ccsds_cdm:
+          type: object
+          additionalProperties: true
+    TLEEntry:
+      type: object
+      properties:
+        sat_id:
+          type: string
+        norad_id:
+          type: string
+        line0:
+          type: string
+        line1:
+          type: string
+        line2:
+          type: string

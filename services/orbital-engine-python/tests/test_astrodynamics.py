@@ -1,0 +1,318 @@
+"""Comprehensive astrodynamics, ISL Dijkstra routing, Foster 2D / Hohmann burn,
+TLE/CDM telemetry, and FastAPI endpoint test suite (>= 20 tests).
+"""
+
+from __future__ import annotations
+
+import math
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.astrodynamics import (
+    C_VACUUM_KM_S,
+    G0_M_S2,
+    GM_EARTH,
+    R_EARTH,
+    assess_conjunction_and_avoidance,
+    compute_foster_2d_pc,
+    compute_keplerian_metrics,
+    compute_tle_checksum,
+    eci_to_latlon,
+    euclidean_distance,
+    generate_tle_catalog,
+    generate_walker_delta_constellation,
+    great_circle_distance_km,
+    has_unobstructed_los,
+    latlon_to_eci,
+    route_isl_vs_fiber,
+)
+from app.main import app
+
+client = TestClient(app)
+
+
+def test_keplerian_velocity_and_period_at_550km() -> None:
+    metrics = compute_keplerian_metrics(550.0)
+    r = R_EARTH + 550.0
+    expected_v = math.sqrt(GM_EARTH / r)
+    expected_t = 2.0 * math.pi * math.sqrt((r ** 3) / GM_EARTH)
+    assert metrics.semi_major_axis_km == pytest.approx(6921.0, abs=1e-6)
+    assert metrics.orbital_velocity_km_s == pytest.approx(expected_v, rel=1e-9)
+    assert metrics.orbital_velocity_km_s == pytest.approx(7.5890, abs=1e-3)
+    assert metrics.orbital_period_s == pytest.approx(expected_t, rel=1e-9)
+    assert metrics.orbital_period_min == pytest.approx(95.5, abs=0.3)
+    assert metrics.revs_per_day == pytest.approx(15.07, abs=0.05)
+
+
+def test_keplerian_higher_altitude_slower_velocity_longer_period() -> None:
+    low = compute_keplerian_metrics(400.0)
+    high = compute_keplerian_metrics(1200.0)
+    assert high.orbital_velocity_km_s < low.orbital_velocity_km_s
+    assert high.orbital_period_s > low.orbital_period_s
+    assert high.max_isl_los_km > low.max_isl_los_km
+
+
+def test_walker_delta_symmetry_and_shell_radius() -> None:
+    state = generate_walker_delta_constellation(
+        altitude_km=550.0, inclination_deg=53.0, total_sats=72, num_planes=6, phasing_factor=1, epoch_seconds=0.0
+    )
+    assert len(state.satellites) == 72
+    assert state.connected_components == 1
+    expected_r = R_EARTH + 550.0
+    raans_by_plane = {p: set() for p in range(6)}
+    for sat in state.satellites:
+        r_mag = math.sqrt(sat.eci_km[0] ** 2 + sat.eci_km[1] ** 2 + sat.eci_km[2] ** 2)
+        v_mag = math.sqrt(sat.velocity_km_s[0] ** 2 + sat.velocity_km_s[1] ** 2 + sat.velocity_km_s[2] ** 2)
+        assert r_mag == pytest.approx(expected_r, abs=1e-5)
+        assert v_mag == pytest.approx(state.keplerian.orbital_velocity_km_s, abs=1e-5)
+        # Position and velocity must be orthogonal in circular orbit
+        dot = sum(sat.eci_km[k] * sat.velocity_km_s[k] for k in range(3))
+        assert dot == pytest.approx(0.0, abs=1e-4)
+        raans_by_plane[sat.plane_index].add(round(sat.raan_deg, 6))
+        assert -90.0 <= sat.lat_deg <= 90.0
+        assert -180.0 <= sat.lon_deg < 180.0
+
+    for p in range(6):
+        assert raans_by_plane[p] == {round(p * 60.0, 6)}
+
+
+def test_eci_latlon_roundtrip_with_earth_rotation() -> None:
+    for epoch in (0.0, 1250.0, 43200.0):
+        eci = latlon_to_eci(10.8231, 106.6297, altitude_km=0.0, epoch_seconds=epoch)
+        lat, lon = eci_to_latlon(*eci, epoch_seconds=epoch)
+        assert lat == pytest.approx(10.8231, abs=1e-6)
+        assert lon == pytest.approx(106.6297, abs=1e-6)
+
+
+def test_limb_line_of_sight_obstruction_detection() -> None:
+    r = R_EARTH + 550.0
+    a = (r, 0.0, 0.0)
+    opposite = (-r, 0.0, 0.0)
+    nearby = (r * math.cos(math.radians(25.0)), r * math.sin(math.radians(25.0)), 0.0)
+    assert has_unobstructed_los(a, opposite) is False
+    assert has_unobstructed_los(a, nearby) is True
+
+
+def test_great_circle_nyc_to_tokyo_accuracy() -> None:
+    d = great_circle_distance_km(40.7128, -74.0060, 35.6762, 139.6503)
+    assert 10800.0 <= d <= 10900.0
+
+
+def test_isl_dijkstra_beats_subsea_fiber_nyc_to_tokyo() -> None:
+    res = route_isl_vs_fiber("NYC", "TYO", altitude_km=550.0, inclination_deg=53.0, total_sats=72, num_planes=6)
+    assert res.leo_beats_fiber is True
+    assert res.leo_rtt_ms < res.fiber_rtt_ms
+    assert res.latency_savings_ms > 25.0
+    assert res.speedup_pct > 20.0
+    assert res.hop_count >= 2
+    assert res.hops[0].link_type == "UPLINK"
+    assert res.hops[-1].link_type == "DOWNLINK"
+    assert sum(h.distance_km for h in res.hops) == pytest.approx(res.leo_total_path_km, abs=1e-6)
+    assert 2.0 * sum(h.one_way_ms for h in res.hops) == pytest.approx(res.leo_rtt_ms, abs=1e-6)
+
+
+def test_isl_dijkstra_beats_subsea_fiber_intercontinental_corridors() -> None:
+    for origin, dest in [("LON", "SIN"), ("FRA", "SYD"), ("SGN", "NYC"), ("NYC", "LON")]:
+        res = route_isl_vs_fiber(origin, dest)
+        assert res.leo_beats_fiber is True, f"Expected LEO to beat fiber on {origin}->{dest}"
+        assert res.leo_rtt_ms < res.fiber_rtt_ms
+        assert res.leo_total_path_km > res.great_circle_km
+
+
+def test_routing_is_deterministic_and_propagates_with_epoch() -> None:
+    r1 = route_isl_vs_fiber("NYC", "TYO", epoch_seconds=120.0)
+    r2 = route_isl_vs_fiber("NYC", "TYO", epoch_seconds=120.0)
+    assert r1 == r2
+    r3 = route_isl_vs_fiber("NYC", "TYO", epoch_seconds=900.0)
+    assert r3.leo_beats_fiber is True
+    assert r3.great_circle_km == pytest.approx(r1.great_circle_km, abs=1e-6)
+
+
+def test_foster_2d_pc_monotonicity_and_bounds() -> None:
+    pc_close = compute_foster_2d_pc(20.0, 20.0, 15.0, 45.0, 120.0)
+    pc_mid = compute_foster_2d_pc(80.0, 80.0, 15.0, 45.0, 120.0)
+    pc_far = compute_foster_2d_pc(1500.0, 1500.0, 15.0, 45.0, 120.0)
+    assert 0.0 <= pc_far < pc_mid < pc_close <= 1.0
+
+    pc_small_hbr = compute_foster_2d_pc(60.0, 60.0, 5.0, 45.0, 120.0)
+    pc_large_hbr = compute_foster_2d_pc(60.0, 60.0, 25.0, 45.0, 120.0)
+    assert pc_large_hbr > pc_small_hbr
+
+
+def test_conjunction_red_threshold_and_hohmann_vis_viva_math() -> None:
+    res = assess_conjunction_and_avoidance(
+        sat_id="HEL-01-03",
+        debris_id="COSMOS-1408-DEB-01",
+        altitude_km=550.0,
+        miss_radial_m=60.0,
+        miss_intrack_m=60.0,
+        hard_body_radius_m=15.0,
+        sigma_radial_m=45.0,
+        sigma_intrack_m=120.0,
+        delta_altitude_km=2.5,
+        lead_orbits=0.5,
+        wet_mass_kg=260.0,
+        isp_s=230.0,
+    )
+    assert res.pre_burn_risk_level == "RED"
+    assert res.pre_burn_pc >= 1.0e-4
+
+    # Independent Vis-Viva verification
+    r1 = R_EARTH + 550.0
+    r2 = r1 + 2.5
+    at = 0.5 * (r1 + r2)
+    v1 = math.sqrt(GM_EARTH / r1)
+    vp = math.sqrt(GM_EARTH * (2.0 / r1 - 1.0 / at))
+    va = math.sqrt(GM_EARTH * (2.0 / r2 - 1.0 / at))
+    v2 = math.sqrt(GM_EARTH / r2)
+    assert res.delta_v1_m_s == pytest.approx((vp - v1) * 1000.0, rel=1e-9)
+    assert res.delta_v2_m_s == pytest.approx((v2 - va) * 1000.0, rel=1e-9)
+    assert res.total_delta_v_m_s == pytest.approx(res.delta_v1_m_s + res.delta_v2_m_s, rel=1e-9)
+
+    # Post-burn orbit must clear conjunction to NOMINAL
+    assert res.post_burn_miss_km > 5.0
+    assert res.post_burn_pc < 1.0e-7
+    assert res.post_burn_risk_level == "NOMINAL"
+    assert res.post_burn_altitude_km == pytest.approx(552.5, abs=1e-6)
+
+
+def test_tsiolkovsky_propellant_equation_and_isp_scaling() -> None:
+    chem = assess_conjunction_and_avoidance(delta_altitude_km=3.0, wet_mass_kg=300.0, isp_s=220.0)
+    hall = assess_conjunction_and_avoidance(delta_altitude_km=3.0, wet_mass_kg=300.0, isp_s=1600.0)
+
+    expected_chem_kg = 300.0 * (1.0 - math.exp(-chem.total_delta_v_m_s / (220.0 * G0_M_S2)))
+    assert chem.propellant_mass_kg == pytest.approx(expected_chem_kg, rel=1e-9)
+    assert chem.propellant_mass_g == pytest.approx(expected_chem_kg * 1000.0, rel=1e-9)
+    # Higher specific impulse Hall thruster uses dramatically less propellant for same delta-V
+    assert hall.propellant_mass_kg < chem.propellant_mass_kg / 5.0
+
+
+def test_maneuvered_satellite_physically_raises_orbit() -> None:
+    nominal = generate_walker_delta_constellation(altitude_km=550.0)
+    raised = generate_walker_delta_constellation(
+        altitude_km=550.0, maneuvered_sat_id="HEL-01-03", maneuver_delta_alt_km=3.5
+    )
+    s_nom = next(s for s in nominal.satellites if s.sat_id == "HEL-01-03")
+    s_rai = next(s for s in raised.satellites if s.sat_id == "HEL-01-03")
+    assert s_nom.is_maneuvered is False
+    assert s_rai.is_maneuvered is True
+    assert s_rai.altitude_km == pytest.approx(553.5, abs=1e-6)
+    r_nom = euclidean_distance(s_nom.eci_km, (0.0, 0.0, 0.0))
+    r_rai = euclidean_distance(s_rai.eci_km, (0.0, 0.0, 0.0))
+    assert r_rai - r_nom == pytest.approx(3.5, abs=1e-5)
+
+
+def test_norad_tle_catalog_length_and_mod10_checksum() -> None:
+    state = generate_walker_delta_constellation(total_sats=36, num_planes=6)
+    catalog = generate_tle_catalog(state)
+    assert len(catalog) == 36
+    for entry in catalog:
+        assert len(entry["line1"]) == 69
+        assert len(entry["line2"]) == 69
+        assert entry["line1"].startswith("1 ")
+        assert entry["line2"].startswith("2 ")
+        assert int(entry["line1"][-1]) == compute_tle_checksum(entry["line1"][:68])
+        assert int(entry["line2"][-1]) == compute_tle_checksum(entry["line2"][:68])
+
+
+def test_ccsds_cdm_structure_integrity() -> None:
+    res = assess_conjunction_and_avoidance()
+    cdm = res.ccsds_cdm
+    assert cdm["CCSDS_CDM_VERS"] == "1.0"
+    assert cdm["COLLISION_PROBABILITY_METHOD"] == "FOSTER-1992-2D-BPLANE"
+    assert cdm["OBJECT1"]["OBJECT_TYPE"] == "PAYLOAD"
+    assert cdm["OBJECT2"]["OBJECT_TYPE"] == "DEBRIS"
+    assert cdm["MITIGATION_PLAN"]["POST_BURN_STATUS"] == "NOMINAL"
+
+
+def test_api_health_endpoint() -> None:
+    resp = client.get("/health")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "NOMINAL"
+    assert body["constants"]["gm_earth_km3_s2"] == pytest.approx(GM_EARTH)
+    assert body["ground_stations"] == 7
+
+
+def test_api_constellation_state_endpoint() -> None:
+    resp = client.get("/api/v1/constellation/state?altitude_km=550&inclination_deg=53&total_sats=72&num_planes=6")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["total_sats"] == 72
+    assert len(body["satellites"]) == 72
+    assert body["connected_components"] == 1
+    assert len(body["debris"]) == 12
+    assert body["keplerian"]["orbital_velocity_km_s"] == pytest.approx(7.5890, abs=1e-3)
+
+
+def test_api_routing_isl_vs_fiber_endpoint() -> None:
+    resp = client.post(
+        "/api/v1/routing/isl-vs-fiber",
+        json={"origin_id": "NYC", "destination_id": "TYO", "altitude_km": 550.0, "total_sats": 72, "num_planes": 6},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["leo_beats_fiber"] is True
+    assert body["leo_rtt_ms"] < body["fiber_rtt_ms"]
+    assert body["origin"]["id"] == "NYC"
+    assert body["destination"]["id"] == "TYO"
+
+
+def test_api_conjunction_avoidance_endpoint() -> None:
+    resp = client.post(
+        "/api/v1/conjunction/avoidance-burn",
+        json={
+            "sat_id": "HEL-02-05",
+            "debris_id": "FENGYUN-1C-DEB-07",
+            "altitude_km": 550.0,
+            "miss_radial_m": 45.0,
+            "miss_intrack_m": 55.0,
+            "delta_altitude_km": 3.0,
+            "lead_orbits": 0.5,
+            "wet_mass_kg": 260.0,
+            "isp_s": 230.0,
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["pre_burn_risk_level"] == "RED"
+    assert body["post_burn_risk_level"] == "NOMINAL"
+    assert body["total_delta_v_m_s"] > 1.0
+    assert body["propellant_mass_g"] > 100.0
+    assert body["ccsds_cdm"]["OBJECT1"]["OBJECT_DESIGNATOR"] == "HEL-02-05"
+
+
+def test_api_ephemeris_tle_endpoint() -> None:
+    resp = client.get("/api/v1/ephemeris/tle?total_sats=24&num_planes=4")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["count"] == 24
+    assert len(body["catalog"]) == 24
+    assert len(body["catalog"][0]["line1"]) == 69
+
+
+def test_api_validation_errors_handled_cleanly() -> None:
+    # Unknown station
+    bad_station = client.post("/api/v1/routing/isl-vs-fiber", json={"origin_id": "XXX", "destination_id": "TYO"})
+    assert bad_station.status_code == 400
+
+    # Same origin & destination
+    same_station = client.post("/api/v1/routing/isl-vs-fiber", json={"origin_id": "NYC", "destination_id": "NYC"})
+    assert same_station.status_code == 400
+
+    # Non-divisible Walker-Delta shell
+    bad_shell = client.get("/api/v1/constellation/state?total_sats=70&num_planes=6")
+    assert bad_shell.status_code == 400
+
+    # Out-of-range altitude
+    bad_alt = client.get("/api/v1/constellation/state?altitude_km=5000")
+    assert bad_alt.status_code == 422
+
+
+def test_vacuum_speed_of_light_ratio_explains_leo_advantage() -> None:
+    # Verify fiber propagation speed is strictly slower than vacuum c by refractive index 1.47
+    res = route_isl_vs_fiber("FRA", "SYD")
+    assert res.fiber_speed_km_s == pytest.approx(C_VACUUM_KM_S / 1.47, rel=1e-9)
+    assert res.subsea_fiber_km == pytest.approx(res.great_circle_km * 1.25, rel=1e-9)
+    assert res.leo_beats_fiber is True
