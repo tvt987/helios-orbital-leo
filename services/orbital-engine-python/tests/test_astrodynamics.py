@@ -20,8 +20,12 @@ from app.astrodynamics import (
     compute_active_deorbit_burn,
     compute_exospheric_temp_k,
     compute_foster_2d_pc,
+    compute_fspl_db,
+    compute_itur_rain_fade_db,
     compute_keplerian_metrics,
+    compute_link_budget,
     compute_natural_deorbit_lifetime_yr,
+    compute_slant_range_km,
     compute_thermospheric_density,
     compute_tle_checksum,
     eci_to_latlon,
@@ -32,6 +36,7 @@ from app.astrodynamics import (
     has_unobstructed_los,
     latlon_to_eci,
     route_isl_vs_fiber,
+    select_dvbs2x_modcod,
     simulate_solar_drag_and_kessler,
 )
 from app.main import app
@@ -537,7 +542,234 @@ def test_api_solar_drag_kessler_cascade_and_validation_errors() -> None:
     assert bad_pmd.status_code == 422
 
 
-def test_api_health_v2_version_reported() -> None:
+def test_api_health_v3_version_reported() -> None:
     resp = client.get("/health")
     assert resp.status_code == 200
-    assert resp.json()["version"] == "2.0.0"
+    assert resp.json()["version"] == "3.0.0"
+
+
+# --- v3.0 Ka-Band vs 1550 nm Optical Feeder-Link Budget & ITU-R Site Diversity Suite ---
+
+
+def test_slant_range_exact_at_zenith_and_monotonic_with_elevation() -> None:
+    d_90 = compute_slant_range_km(550.0, 90.0)
+    d_45 = compute_slant_range_km(550.0, 45.0)
+    d_35 = compute_slant_range_km(550.0, 35.0)
+    d_10 = compute_slant_range_km(550.0, 10.0)
+    assert d_90 == pytest.approx(550.0, abs=1e-6)
+    assert d_10 > d_35 > d_45 > d_90
+    assert d_35 == pytest.approx(891.53, abs=0.05)
+    assert d_10 == pytest.approx(1815.08, abs=0.05)
+
+
+def test_friis_fspl_monotonic_in_distance_and_frequency() -> None:
+    fspl_ku = compute_fspl_db(891.53, 14.0)
+    fspl_ka = compute_fspl_db(891.53, 28.0)
+    fspl_qv = compute_fspl_db(891.53, 40.0)
+    # Doubling frequency from 14 GHz to 28 GHz adds exactly 20*log10(2) = 6.0206 dB
+    assert fspl_ka - fspl_ku == pytest.approx(6.0206, abs=1e-3)
+    assert fspl_qv > fspl_ka > fspl_ku
+
+    fspl_near = compute_fspl_db(550.0, 28.0)
+    fspl_far = compute_fspl_db(1815.08, 28.0)
+    assert fspl_far > fspl_near
+    assert fspl_near == pytest.approx(176.20, abs=0.02)
+
+
+def test_itur_p838_rain_fade_zero_clear_sky_and_surges_in_monsoon() -> None:
+    g0, f0 = compute_itur_rain_fade_db(28.0, 35.0, 0.0)
+    assert g0 == 0.0 and f0 == 0.0
+
+    g12, f12 = compute_itur_rain_fade_db(28.0, 35.0, 12.0)
+    g25, f25 = compute_itur_rain_fade_db(28.0, 35.0, 25.0)
+    g65, f65 = compute_itur_rain_fade_db(28.0, 35.0, 65.0)
+    assert 0.0 < g12 < g25 < g65
+    assert 0.0 < f12 < f25 < f65
+    assert f65 > 30.0
+
+
+def test_itur_rain_fade_increases_at_higher_frequency_and_lower_elevation() -> None:
+    _, fade_14 = compute_itur_rain_fade_db(14.0, 35.0, 30.0)
+    _, fade_28 = compute_itur_rain_fade_db(28.0, 35.0, 30.0)
+    _, fade_40 = compute_itur_rain_fade_db(40.0, 35.0, 30.0)
+    assert fade_40 > fade_28 > fade_14
+
+    _, fade_high_el = compute_itur_rain_fade_db(28.0, 75.0, 30.0)
+    _, fade_low_el = compute_itur_rain_fade_db(28.0, 15.0, 30.0)
+    assert fade_low_el > fade_high_el
+
+
+def test_dvbs2x_acm_modcod_ladder_stepdown_and_outage() -> None:
+    m_hi, eff_hi, mgn_hi = select_dvbs2x_modcod(24.0)
+    assert m_hi == "256APSK 3/4" and eff_hi == 5.90 and mgn_hi == pytest.approx(4.4, abs=1e-6)
+
+    m_mid, eff_mid, _ = select_dvbs2x_modcod(11.0)
+    assert m_mid == "16APSK 3/4" and eff_mid == 2.96
+
+    m_low, eff_low, _ = select_dvbs2x_modcod(-1.5)
+    assert m_low == "QPSK 1/4 VL-SNR" and eff_low == 0.49
+
+    m_out, eff_out, mgn_out = select_dvbs2x_modcod(-6.0)
+    assert m_out == "LINK_OUTAGE" and eff_out == 0.0 and mgn_out < 0.0
+
+
+def test_clear_sky_favors_1550nm_optical_while_cloudy_rain_favors_ka_band() -> None:
+    clear = compute_link_budget(elevation_deg=35.0, rain_rate_mm_hr=0.0, cloud_cover_pct=5.0)
+    assert clear.recommended_bearer == "OPTICAL_1550NM"
+    assert clear.optical_throughput_mbps == pytest.approx(10000.0)
+    assert clear.ka_throughput_mbps > 2500.0
+
+    cloudy_rain = compute_link_budget(elevation_deg=35.0, rain_rate_mm_hr=12.0, cloud_cover_pct=55.0)
+    assert cloudy_rain.optical_throughput_mbps == 0.0
+    assert cloudy_rain.ka_throughput_mbps > 1400.0
+    assert cloudy_rain.recommended_bearer == "KA_BAND_RF"
+
+
+def test_tropical_monsoon_triggers_rain_outage_and_site_diversity_restores_gbps() -> None:
+    monsoon = compute_link_budget(
+        altitude_km=550.0,
+        elevation_deg=35.0,
+        carrier_freq_ghz=28.0,
+        rain_rate_mm_hr=65.0,
+        cloud_cover_pct=92.0,
+        site_diversity_active=False,
+    )
+    assert monsoon.active_modcod == "LINK_OUTAGE"
+    assert monsoon.ka_throughput_mbps == 0.0
+    assert monsoon.link_status == "RAIN_FADE_OUTAGE"
+    assert monsoon.recommended_bearer == "SITE_DIVERSITY_REQUIRED"
+    assert monsoon.diversity_ka_throughput_mbps > 1400.0
+    assert monsoon.diversity_gain_mbps > 1400.0
+
+    restored = compute_link_budget(
+        altitude_km=550.0,
+        elevation_deg=35.0,
+        carrier_freq_ghz=28.0,
+        rain_rate_mm_hr=65.0,
+        cloud_cover_pct=92.0,
+        site_diversity_active=True,
+    )
+    assert restored.site_diversity_active is True
+    assert restored.ka_throughput_mbps > 1400.0
+    assert restored.optical_throughput_mbps == pytest.approx(10000.0)
+    assert restored.link_status == "NOMINAL_HIGH_CAPACITY"
+
+
+def test_link_budget_elevation_curve_monotonicity_and_length() -> None:
+    res = compute_link_budget(elevation_deg=35.0, rain_rate_mm_hr=25.0, cloud_cover_pct=35.0)
+    assert len(res.elevation_curve) == 11
+    assert res.elevation_curve[0].elevation_deg == 10.0
+    assert res.elevation_curve[-1].elevation_deg == 90.0
+    # Slant range & FSPL strictly decrease from 10 deg horizon to 90 deg zenith
+    for i in range(len(res.elevation_curve) - 1):
+        assert res.elevation_curve[i].slant_range_km > res.elevation_curve[i + 1].slant_range_km
+        assert res.elevation_curve[i].fspl_db > res.elevation_curve[i + 1].fspl_db
+        assert res.elevation_curve[i].ka_diversity_throughput_mbps >= res.elevation_curve[i].ka_throughput_mbps
+
+
+def test_link_budget_bandwidth_and_eirp_scaling() -> None:
+    bw_250 = compute_link_budget(bandwidth_mhz=250.0, rain_rate_mm_hr=0.0)
+    bw_1000 = compute_link_budget(bandwidth_mhz=1000.0, rain_rate_mm_hr=0.0)
+    assert bw_1000.ka_throughput_mbps > bw_250.ka_throughput_mbps * 2.5
+
+    low_eirp = compute_link_budget(tx_eirp_dbw=34.0, rain_rate_mm_hr=15.0)
+    hi_eirp = compute_link_budget(tx_eirp_dbw=54.0, rain_rate_mm_hr=15.0)
+    assert hi_eirp.c_n0_db_hz == pytest.approx(low_eirp.c_n0_db_hz + 20.0, abs=0.02)
+    assert hi_eirp.ka_throughput_mbps > low_eirp.ka_throughput_mbps
+
+
+def test_link_budget_python_typescript_parity_anchor() -> None:
+    res = compute_link_budget(
+        altitude_km=550.0,
+        elevation_deg=35.0,
+        carrier_freq_ghz=28.0,
+        rain_rate_mm_hr=25.0,
+        cloud_cover_pct=35.0,
+        bandwidth_mhz=500.0,
+        tx_eirp_dbw=44.0,
+        rx_g_over_t_db_k=24.0,
+        site_diversity_active=False,
+    )
+    assert res.slant_range_km == pytest.approx(891.53, abs=0.01)
+    assert res.fspl_db == pytest.approx(180.39, abs=0.01)
+    assert res.rain_fade_db == pytest.approx(19.90, abs=0.02)
+    assert res.c_n0_db_hz == pytest.approx(93.71, abs=0.02)
+    assert res.es_n0_db == pytest.approx(7.13, abs=0.02)
+    assert res.eb_n0_margin_db == pytest.approx(1.63, abs=0.02)
+    assert res.active_modcod == "8PSK 3/5"
+    assert res.ka_throughput_mbps == pytest.approx(809.1, abs=0.2)
+    assert res.diversity_ka_throughput_mbps == pytest.approx(2681.8, abs=0.2)
+
+
+def test_link_budget_invalid_inputs_raise_value_error() -> None:
+    with pytest.raises(ValueError):
+        compute_link_budget(elevation_deg=4.0)
+    with pytest.raises(ValueError):
+        compute_link_budget(rain_rate_mm_hr=95.0)
+    with pytest.raises(ValueError):
+        compute_link_budget(carrier_freq_ghz=60.0)
+    with pytest.raises(ValueError):
+        compute_link_budget(cloud_cover_pct=120.0)
+
+
+def test_api_link_budget_nominal_endpoint() -> None:
+    resp = client.post(
+        "/api/v1/link/budget",
+        json={
+            "altitude_km": 550.0,
+            "elevation_deg": 35.0,
+            "carrier_freq_ghz": 28.0,
+            "rain_rate_mm_hr": 25.0,
+            "cloud_cover_pct": 35.0,
+            "site_diversity_active": False,
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["active_modcod"] == "8PSK 3/5"
+    assert body["ka_throughput_mbps"] == pytest.approx(809.1, abs=0.2)
+    assert body["recommended_bearer"] == "KA_BAND_RF"
+    assert len(body["elevation_curve"]) == 11
+
+
+def test_api_link_budget_monsoon_site_diversity_handover_endpoint() -> None:
+    resp_out = client.post(
+        "/api/v1/link/budget",
+        json={"elevation_deg": 35.0, "rain_rate_mm_hr": 65.0, "cloud_cover_pct": 92.0, "site_diversity_active": False},
+    )
+    assert resp_out.status_code == 200
+    assert resp_out.json()["link_status"] == "RAIN_FADE_OUTAGE"
+    assert resp_out.json()["ka_throughput_mbps"] == 0.0
+
+    resp_div = client.post(
+        "/api/v1/link/budget",
+        json={"elevation_deg": 35.0, "rain_rate_mm_hr": 65.0, "cloud_cover_pct": 92.0, "site_diversity_active": True},
+    )
+    assert resp_div.status_code == 200
+    assert resp_div.json()["link_status"] == "NOMINAL_HIGH_CAPACITY"
+    assert resp_div.json()["ka_throughput_mbps"] > 1400.0
+
+
+def test_api_link_budget_validation_errors() -> None:
+    bad_el = client.post("/api/v1/link/budget", json={"elevation_deg": 3.0})
+    assert bad_el.status_code == 422
+    bad_rain = client.post("/api/v1/link/budget", json={"rain_rate_mm_hr": 120.0})
+    assert bad_rain.status_code == 422
+    bad_freq = client.post("/api/v1/link/budget", json={"carrier_freq_ghz": 5.0})
+    assert bad_freq.status_code == 422
+
+
+def test_optical_cloud_attenuation_vs_clear_sky_at_low_elevation() -> None:
+    low_clear = compute_link_budget(elevation_deg=10.0, rain_rate_mm_hr=0.0, cloud_cover_pct=5.0)
+    low_overcast = compute_link_budget(elevation_deg=10.0, rain_rate_mm_hr=0.0, cloud_cover_pct=85.0)
+    assert low_clear.optical_throughput_mbps >= 5000.0
+    assert low_overcast.optical_throughput_mbps == 0.0
+    assert low_overcast.optical_cloud_atten_db > 50.0
+
+
+def test_ku_vs_ka_rain_fade_resilience_tradeoff() -> None:
+    ku = compute_link_budget(carrier_freq_ghz=14.0, elevation_deg=35.0, rain_rate_mm_hr=45.0)
+    ka = compute_link_budget(carrier_freq_ghz=28.0, elevation_deg=35.0, rain_rate_mm_hr=45.0)
+    # 14 GHz Ku-band experiences far lower rain attenuation than 28 GHz Ka-band in heavy rain
+    assert ku.rain_fade_db < ka.rain_fade_db / 2.0
+    assert ku.ka_throughput_mbps > ka.ka_throughput_mbps

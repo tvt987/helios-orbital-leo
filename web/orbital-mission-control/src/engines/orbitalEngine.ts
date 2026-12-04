@@ -47,6 +47,42 @@ export const KESSLER_COLLISION_CROSS_SECTION_KM2 = 1.6e-5;
 export const KESSLER_MEAN_REL_VELOCITY_KM_S = 10.5;
 export const KESSLER_SHELL_THICKNESS_KM = 100.0;
 
+// v3.0 Ka-Band / ITU-R P.838-3 Rain Attenuation & ETSI EN 302 307-2 DVB-S2X Constants
+export const BOLTZMANN_DBW_K_HZ = -228.6;
+export const C_VACUUM_M_S = 299792458.0;
+export const RAIN_CEILING_HEIGHT_KM = 4.2;
+export const RF_ROLLOFF_FACTOR = 0.1;
+export const RF_MISC_LOSS_DB = 2.0;
+
+export const ITU_R_P838_TABLE: ReadonlyArray<readonly [number, number, number]> = [
+  [10.0, 0.0111, 1.245],
+  [14.0, 0.0338, 1.132],
+  [20.0, 0.0916, 1.057],
+  [28.0, 0.1964, 0.968],
+  [35.0, 0.3041, 0.916],
+  [45.0, 0.4675, 0.858],
+];
+
+export const DVBS2X_MODCOD_TABLE: ReadonlyArray<readonly [string, number, number]> = [
+  ["256APSK 3/4", 19.6, 5.9],
+  ["128APSK 3/4", 17.7, 5.16],
+  ["64APSK 4/5", 15.9, 4.7],
+  ["32APSK 3/4", 12.7, 3.7],
+  ["16APSK 3/4", 10.2, 2.96],
+  ["8PSK 3/4", 7.9, 2.22],
+  ["8PSK 3/5", 5.5, 1.78],
+  ["QPSK 3/4", 4.0, 1.48],
+  ["QPSK 1/2", 1.0, 0.99],
+  ["QPSK 1/4 VL-SNR", -2.35, 0.49],
+];
+
+export const LINK_ELEVATION_SWEEP_DEG: readonly number[] = [
+  10, 15, 20, 25, 30, 35, 45, 55, 65, 75, 90,
+];
+
+export type RecommendedBearer = "OPTICAL_1550NM" | "KA_BAND_RF" | "SITE_DIVERSITY_REQUIRED";
+export type LinkStatus = "NOMINAL_HIGH_CAPACITY" | "DEGRADED_ACM_STEPDOWN" | "RAIN_FADE_OUTAGE";
+
 export type NoaaStormScale =
   | "G0_QUIET"
   | "G1_MINOR"
@@ -1460,6 +1496,362 @@ export function simulateSolarDragAndKessler(
   };
 }
 
+export interface LinkBudgetParams {
+  altitudeKm?: number;
+  elevationDeg?: number;
+  carrierFreqGhz?: number;
+  rainRateMmHr?: number;
+  cloudCoverPct?: number;
+  bandwidthMhz?: number;
+  txEirpDbw?: number;
+  rxGOverTDbK?: number;
+  siteDiversityActive?: boolean;
+  diversityBackupRainMmHr?: number;
+  diversityBackupCloudPct?: number;
+}
+
+export interface LinkElevationPoint {
+  elevationDeg: number;
+  slantRangeKm: number;
+  fsplDb: number;
+  rainFadeDb: number;
+  esN0MarginDb: number;
+  kaThroughputMbps: number;
+  kaDiversityThroughputMbps: number;
+  opticalThroughputMbps: number;
+}
+
+export interface LinkBudgetResult {
+  altitudeKm: number;
+  elevationDeg: number;
+  carrierFreqGhz: number;
+  rainRateMmHr: number;
+  cloudCoverPct: number;
+  bandwidthMhz: number;
+  txEirpDbw: number;
+  rxGOverTDbK: number;
+  siteDiversityActive: boolean;
+  diversityBackupRainMmHr: number;
+  diversityBackupCloudPct: number;
+  effectiveRainMmHr: number;
+  effectiveCloudPct: number;
+  slantRangeKm: number;
+  fsplDb: number;
+  gaseousLossDb: number;
+  rainSpecificAttenDbKm: number;
+  rainFadeDb: number;
+  totalRfPathLossDb: number;
+  cN0DbHz: number;
+  esN0Db: number;
+  ebN0Db: number;
+  ebN0MarginDb: number;
+  activeModcod: string;
+  spectralEfficiencyBpsHz: number;
+  kaThroughputMbps: number;
+  primaryKaThroughputMbps: number;
+  diversityKaThroughputMbps: number;
+  diversityGainMbps: number;
+  opticalCloudAttenDb: number;
+  opticalMarginDb: number;
+  opticalThroughputMbps: number;
+  primaryOpticalThroughputMbps: number;
+  diversityOpticalThroughputMbps: number;
+  recommendedBearer: RecommendedBearer;
+  linkStatus: LinkStatus;
+  elevationCurve: LinkElevationPoint[];
+}
+
+export function computeSlantRangeKm(altitudeKm: number, elevationDeg: number): number {
+  if (altitudeKm < 200.0 || altitudeKm > 2000.0) {
+    throw new Error("altitudeKm must be within [200, 2000] km");
+  }
+  if (elevationDeg < 5.0 || elevationDeg > 90.0) {
+    throw new Error("elevationDeg must be within [5, 90] degrees");
+  }
+  const elRad = elevationDeg * DEG2RAD;
+  const sinEl = Math.sin(elRad);
+  return (
+    Math.sqrt(R_EARTH * sinEl * (R_EARTH * sinEl) + 2.0 * R_EARTH * altitudeKm + altitudeKm * altitudeKm) -
+    R_EARTH * sinEl
+  );
+}
+
+export function computeFsplDb(slantRangeKm: number, carrierFreqGhz: number): number {
+  if (slantRangeKm <= 0.0) throw new Error("slantRangeKm must be positive");
+  if (carrierFreqGhz <= 0.0) throw new Error("carrierFreqGhz must be positive");
+  const dM = slantRangeKm * 1000.0;
+  const fHz = carrierFreqGhz * 1.0e9;
+  return 20.0 * Math.log10((4.0 * Math.PI * dM * fHz) / C_VACUUM_M_S);
+}
+
+function interpolateIturP838Coeffs(carrierFreqGhz: number): [number, number] {
+  if (carrierFreqGhz <= ITU_R_P838_TABLE[0][0]) {
+    return [ITU_R_P838_TABLE[0][1], ITU_R_P838_TABLE[0][2]];
+  }
+  const last = ITU_R_P838_TABLE[ITU_R_P838_TABLE.length - 1];
+  if (carrierFreqGhz >= last[0]) {
+    return [last[1], last[2]];
+  }
+  for (let i = 0; i < ITU_R_P838_TABLE.length - 1; i++) {
+    const [f0, k0, a0] = ITU_R_P838_TABLE[i];
+    const [f1, k1, a1] = ITU_R_P838_TABLE[i + 1];
+    if (carrierFreqGhz >= f0 && carrierFreqGhz <= f1) {
+      const t = (carrierFreqGhz - f0) / (f1 - f0);
+      const k = Math.exp(Math.log(k0) + t * (Math.log(k1) - Math.log(k0)));
+      const alpha = a0 + t * (a1 - a0);
+      return [k, alpha];
+    }
+  }
+  return [ITU_R_P838_TABLE[3][1], ITU_R_P838_TABLE[3][2]];
+}
+
+export function computeIturRainFadeDb(
+  carrierFreqGhz: number,
+  elevationDeg: number,
+  rainRateMmHr: number
+): { specificAttenDbKm: number; rainFadeDb: number } {
+  if (rainRateMmHr < 0.0 || rainRateMmHr > 150.0) {
+    throw new Error("rainRateMmHr must be within [0, 150] mm/hr");
+  }
+  const [k, alpha] = interpolateIturP838Coeffs(carrierFreqGhz);
+  if (rainRateMmHr <= 0.0) {
+    return { specificAttenDbKm: 0.0, rainFadeDb: 0.0 };
+  }
+  const gammaR = k * Math.pow(rainRateMmHr, alpha);
+  const elRad = elevationDeg * DEG2RAD;
+  const sinEl = Math.max(0.087, Math.sin(elRad));
+  const cosEl = Math.cos(elRad);
+  const lSlant = RAIN_CEILING_HEIGHT_KM / sinEl;
+  const lEff = lSlant / (1.0 + lSlant * cosEl * (0.035 + 0.0028 * rainRateMmHr));
+  return { specificAttenDbKm: gammaR, rainFadeDb: gammaR * lEff };
+}
+
+export function selectDvbs2xModcod(esN0Db: number): {
+  modcod: string;
+  spectralEff: number;
+  marginDb: number;
+} {
+  for (let i = 0; i < DVBS2X_MODCOD_TABLE.length; i++) {
+    const [name, reqDb, eff] = DVBS2X_MODCOD_TABLE[i];
+    if (esN0Db >= reqDb) {
+      return { modcod: name, spectralEff: eff, marginDb: esN0Db - reqDb };
+    }
+  }
+  const minReq = DVBS2X_MODCOD_TABLE[DVBS2X_MODCOD_TABLE.length - 1][1];
+  return { modcod: "LINK_OUTAGE", spectralEff: 0.0, marginDb: esN0Db - minReq };
+}
+
+function evaluateSingleSiteRfAndOptical(
+  altitudeKm: number,
+  elevationDeg: number,
+  carrierFreqGhz: number,
+  rainRateMmHr: number,
+  cloudCoverPct: number,
+  bandwidthMhz: number,
+  txEirpDbw: number,
+  rxGOverTDbK: number
+) {
+  const slantKm = computeSlantRangeKm(altitudeKm, elevationDeg);
+  const fspl = computeFsplDb(slantKm, carrierFreqGhz);
+  const elRad = elevationDeg * DEG2RAD;
+  const sinEl = Math.max(0.087, Math.sin(elRad));
+  const gasLoss = (0.18 + 0.009 * Math.max(0.0, carrierFreqGhz - 10.0)) / sinEl;
+  const { specificAttenDbKm: gammaR, rainFadeDb: rainFade } = computeIturRainFadeDb(
+    carrierFreqGhz,
+    elevationDeg,
+    rainRateMmHr
+  );
+  const totalLoss = fspl + gasLoss + rainFade + RF_MISC_LOSS_DB;
+
+  const cN0 = txEirpDbw - totalLoss + rxGOverTDbK - BOLTZMANN_DBW_K_HZ;
+  const symbolRateMsymS = bandwidthMhz / (1.0 + RF_ROLLOFF_FACTOR);
+  const esN0 = cN0 - 10.0 * Math.log10(symbolRateMsymS * 1.0e6);
+
+  const { modcod, spectralEff: eff, marginDb } = selectDvbs2xModcod(esN0);
+  const kaMbps = symbolRateMsymS * eff;
+  const ebN0 = eff > 0.0 ? esN0 - 10.0 * Math.log10(eff) : esN0;
+
+  const cloudAttenDb =
+    cloudCoverPct > 0.0 ? (0.025 * Math.pow(cloudCoverPct, 1.65)) / sinEl : 0.0;
+  const rangePenaltyDb = 20.0 * Math.log10(slantKm / 550.0);
+  const optMarginDb = 24.0 - rangePenaltyDb - cloudAttenDb - 0.12 * rainRateMmHr;
+  let optMbps = 0.0;
+  if (optMarginDb >= 12.0) optMbps = 10000.0;
+  else if (optMarginDb >= 7.0) optMbps = 5000.0;
+  else if (optMarginDb >= 3.0) optMbps = 2500.0;
+  else if (optMarginDb >= 0.0) optMbps = 1000.0;
+
+  return {
+    slantKm,
+    fspl,
+    gasLoss,
+    gammaR,
+    rainFade,
+    totalLoss,
+    cN0,
+    esN0,
+    ebN0,
+    marginDb,
+    modcod,
+    eff,
+    kaMbps,
+    cloudAttenDb,
+    optMarginDb,
+    optMbps,
+  };
+}
+
+export function computeLinkBudget(params: LinkBudgetParams = {}): LinkBudgetResult {
+  const altitudeKm = params.altitudeKm ?? 550.0;
+  const elevationDeg = params.elevationDeg ?? 35.0;
+  const carrierFreqGhz = params.carrierFreqGhz ?? 28.0;
+  const rainRateMmHr = params.rainRateMmHr ?? 25.0;
+  const cloudCoverPct = params.cloudCoverPct ?? 35.0;
+  const bandwidthMhz = params.bandwidthMhz ?? 500.0;
+  const txEirpDbw = params.txEirpDbw ?? 44.0;
+  const rxGOverTDbK = params.rxGOverTDbK ?? 24.0;
+  const siteDiversityActive = params.siteDiversityActive ?? false;
+  const diversityBackupRainMmHr = params.diversityBackupRainMmHr ?? 1.5;
+  const diversityBackupCloudPct = params.diversityBackupCloudPct ?? 10.0;
+
+  if (altitudeKm < 200.0 || altitudeKm > 2000.0) {
+    throw new Error("altitudeKm must be within [200, 2000] km");
+  }
+  if (elevationDeg < 10.0 || elevationDeg > 90.0) {
+    throw new Error("elevationDeg must be within [10, 90] degrees");
+  }
+  if (carrierFreqGhz < 10.0 || carrierFreqGhz > 45.0) {
+    throw new Error("carrierFreqGhz must be within [10, 45] GHz");
+  }
+  if (rainRateMmHr < 0.0 || rainRateMmHr > 80.0) {
+    throw new Error("rainRateMmHr must be within [0, 80] mm/hr");
+  }
+  if (cloudCoverPct < 0.0 || cloudCoverPct > 100.0) {
+    throw new Error("cloudCoverPct must be within [0, 100] %");
+  }
+  if (bandwidthMhz < 50.0 || bandwidthMhz > 2000.0) {
+    throw new Error("bandwidthMhz must be within [50, 2000] MHz");
+  }
+  if (diversityBackupRainMmHr < 0.0 || diversityBackupRainMmHr > 80.0) {
+    throw new Error("diversityBackupRainMmHr must be within [0, 80] mm/hr");
+  }
+  if (diversityBackupCloudPct < 0.0 || diversityBackupCloudPct > 100.0) {
+    throw new Error("diversityBackupCloudPct must be within [0, 100] %");
+  }
+
+  const primary = evaluateSingleSiteRfAndOptical(
+    altitudeKm,
+    elevationDeg,
+    carrierFreqGhz,
+    rainRateMmHr,
+    cloudCoverPct,
+    bandwidthMhz,
+    txEirpDbw,
+    rxGOverTDbK
+  );
+  const backup = evaluateSingleSiteRfAndOptical(
+    altitudeKm,
+    elevationDeg,
+    carrierFreqGhz,
+    diversityBackupRainMmHr,
+    diversityBackupCloudPct,
+    bandwidthMhz,
+    txEirpDbw,
+    rxGOverTDbK
+  );
+
+  const active = siteDiversityActive ? backup : primary;
+  const effectiveRainMmHr = siteDiversityActive ? diversityBackupRainMmHr : rainRateMmHr;
+  const effectiveCloudPct = siteDiversityActive ? diversityBackupCloudPct : cloudCoverPct;
+
+  const recommendedBearer: RecommendedBearer =
+    active.optMbps > active.kaMbps && active.optMarginDb >= 3.0
+      ? "OPTICAL_1550NM"
+      : active.kaMbps > 0.0
+        ? "KA_BAND_RF"
+        : "SITE_DIVERSITY_REQUIRED";
+
+  const linkStatus: LinkStatus =
+    active.kaMbps >= 1400.0
+      ? "NOMINAL_HIGH_CAPACITY"
+      : active.kaMbps > 0.0
+        ? "DEGRADED_ACM_STEPDOWN"
+        : "RAIN_FADE_OUTAGE";
+
+  const elevationCurve: LinkElevationPoint[] = LINK_ELEVATION_SWEEP_DEG.map((el) => {
+    const pEl = evaluateSingleSiteRfAndOptical(
+      altitudeKm,
+      el,
+      carrierFreqGhz,
+      rainRateMmHr,
+      cloudCoverPct,
+      bandwidthMhz,
+      txEirpDbw,
+      rxGOverTDbK
+    );
+    const bEl = evaluateSingleSiteRfAndOptical(
+      altitudeKm,
+      el,
+      carrierFreqGhz,
+      diversityBackupRainMmHr,
+      diversityBackupCloudPct,
+      bandwidthMhz,
+      txEirpDbw,
+      rxGOverTDbK
+    );
+    return {
+      elevationDeg: el,
+      slantRangeKm: Number(pEl.slantKm.toFixed(2)),
+      fsplDb: Number(pEl.fspl.toFixed(2)),
+      rainFadeDb: Number(pEl.rainFade.toFixed(2)),
+      esN0MarginDb: Number(pEl.marginDb.toFixed(2)),
+      kaThroughputMbps: Number(pEl.kaMbps.toFixed(1)),
+      kaDiversityThroughputMbps: Number(bEl.kaMbps.toFixed(1)),
+      opticalThroughputMbps: Number(pEl.optMbps.toFixed(1)),
+    };
+  });
+
+  return {
+    altitudeKm,
+    elevationDeg,
+    carrierFreqGhz,
+    rainRateMmHr,
+    cloudCoverPct,
+    bandwidthMhz,
+    txEirpDbw,
+    rxGOverTDbK,
+    siteDiversityActive,
+    diversityBackupRainMmHr,
+    diversityBackupCloudPct,
+    effectiveRainMmHr,
+    effectiveCloudPct,
+    slantRangeKm: Number(active.slantKm.toFixed(2)),
+    fsplDb: Number(active.fspl.toFixed(2)),
+    gaseousLossDb: Number(active.gasLoss.toFixed(2)),
+    rainSpecificAttenDbKm: Number(active.gammaR.toFixed(3)),
+    rainFadeDb: Number(active.rainFade.toFixed(2)),
+    totalRfPathLossDb: Number(active.totalLoss.toFixed(2)),
+    cN0DbHz: Number(active.cN0.toFixed(2)),
+    esN0Db: Number(active.esN0.toFixed(2)),
+    ebN0Db: Number(active.ebN0.toFixed(2)),
+    ebN0MarginDb: Number(active.marginDb.toFixed(2)),
+    activeModcod: active.modcod,
+    spectralEfficiencyBpsHz: active.eff,
+    kaThroughputMbps: Number(active.kaMbps.toFixed(1)),
+    primaryKaThroughputMbps: Number(primary.kaMbps.toFixed(1)),
+    diversityKaThroughputMbps: Number(backup.kaMbps.toFixed(1)),
+    diversityGainMbps: Number(Math.max(0.0, backup.kaMbps - primary.kaMbps).toFixed(1)),
+    opticalCloudAttenDb: Number(active.cloudAttenDb.toFixed(2)),
+    opticalMarginDb: Number(active.optMarginDb.toFixed(2)),
+    opticalThroughputMbps: Number(active.optMbps.toFixed(1)),
+    primaryOpticalThroughputMbps: Number(primary.optMbps.toFixed(1)),
+    diversityOpticalThroughputMbps: Number(backup.optMbps.toFixed(1)),
+    recommendedBearer,
+    linkStatus,
+    elevationCurve,
+  };
+}
+
 export interface MissionRiskDossier {
   SCHEMA_VERSION: string;
   GENERATED_AT_UTC: string;
@@ -1516,6 +1908,21 @@ export interface MissionRiskDossier {
     KESSLER_REGIME: KesslerRegime;
     DECADE_CHECKPOINTS: KesslerYearPoint[];
   };
+  FEEDER_LINK_BUDGET_AUDIT?: {
+    CARRIER_FREQ_GHZ: number;
+    ELEVATION_DEG: number;
+    RAIN_RATE_MM_HR: number;
+    SITE_DIVERSITY_ACTIVE: boolean;
+    SLANT_RANGE_KM: number;
+    FSPL_DB: number;
+    RAIN_FADE_DB: number;
+    C_N0_DB_HZ: number;
+    EB_N0_MARGIN_DB: number;
+    ACTIVE_MODCOD: string;
+    KA_THROUGHPUT_MBPS: number;
+    OPTICAL_THROUGHPUT_MBPS: number;
+    RECOMMENDED_BEARER: RecommendedBearer;
+  };
 }
 
 export function buildMissionRiskDossier(
@@ -1523,10 +1930,11 @@ export function buildMissionRiskDossier(
   routing: RoutingComparison,
   assessment: ConjunctionAvoidanceResult,
   burnExecuted: boolean,
-  solarKessler: SolarDragKesslerResult
+  solarKessler: SolarDragKesslerResult,
+  linkBudget?: LinkBudgetResult
 ): MissionRiskDossier {
-  return {
-    SCHEMA_VERSION: "HELIOS-DOSSIER-2.0",
+  const dossier: MissionRiskDossier = {
+    SCHEMA_VERSION: "HELIOS-DOSSIER-3.0",
     GENERATED_AT_UTC: "2026-12-04T04:00:00.000Z",
     ORIGINATOR: "HELIOS_ORBITAL_FDS",
     SHELL_SUMMARY: {
@@ -1582,4 +1990,24 @@ export function buildMissionRiskDossier(
       DECADE_CHECKPOINTS: solarKessler.trajectory.filter((pt) => pt.year % 10 === 0),
     },
   };
+
+  if (linkBudget) {
+    dossier.FEEDER_LINK_BUDGET_AUDIT = {
+      CARRIER_FREQ_GHZ: linkBudget.carrierFreqGhz,
+      ELEVATION_DEG: linkBudget.elevationDeg,
+      RAIN_RATE_MM_HR: linkBudget.rainRateMmHr,
+      SITE_DIVERSITY_ACTIVE: linkBudget.siteDiversityActive,
+      SLANT_RANGE_KM: linkBudget.slantRangeKm,
+      FSPL_DB: linkBudget.fsplDb,
+      RAIN_FADE_DB: linkBudget.rainFadeDb,
+      C_N0_DB_HZ: linkBudget.cN0DbHz,
+      EB_N0_MARGIN_DB: linkBudget.ebN0MarginDb,
+      ACTIVE_MODCOD: linkBudget.activeModcod,
+      KA_THROUGHPUT_MBPS: linkBudget.kaThroughputMbps,
+      OPTICAL_THROUGHPUT_MBPS: linkBudget.opticalThroughputMbps,
+      RECOMMENDED_BEARER: linkBudget.recommendedBearer,
+    };
+  }
+
+  return dossier;
 }

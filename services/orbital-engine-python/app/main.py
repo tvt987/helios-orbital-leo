@@ -16,10 +16,12 @@ from app.astrodynamics import (
     GROUND_STATIONS,
     R_EARTH,
     assess_conjunction_and_avoidance,
+    compute_link_budget,
     conjunction_to_dict,
     constellation_to_dict,
     generate_tle_catalog,
     generate_walker_delta_constellation,
+    link_budget_to_dict,
     route_isl_vs_fiber,
     routing_to_dict,
     simulate_solar_drag_and_kessler,
@@ -28,12 +30,13 @@ from app.astrodynamics import (
 
 app = FastAPI(
     title="Helios Orbital LEO Astrodynamics Engine",
-    version="2.0.0",
+    version="3.0.0",
     description=(
         "Deterministic Walker-Delta LEO satellite constellation solver, "
         "Optical Inter-Satellite Laser Link (ISL) Dijkstra router, "
-        "Kessler debris Foster 2D / Hohmann avoidance burn engine, and "
-        "Harris-Priester geomagnetic solar storm drag / FCC 5-year de-orbit & Kessler cascade simulator."
+        "Kessler debris Foster 2D / Hohmann avoidance burn engine, "
+        "Harris-Priester geomagnetic solar storm drag / FCC 5-year de-orbit & Kessler cascade simulator, "
+        "and ITU-R P.838 Ka-band vs 1550 nm Optical Feeder-Link Budget & Site Diversity engine."
     ),
 )
 
@@ -87,12 +90,26 @@ class SolarDragRequest(BaseModel):
     launch_cadence_per_year: int = Field(120, ge=0, le=2000)
 
 
+class LinkBudgetRequest(BaseModel):
+    altitude_km: float = Field(550.0, ge=200.0, le=2000.0)
+    elevation_deg: float = Field(35.0, ge=10.0, le=90.0)
+    carrier_freq_ghz: float = Field(28.0, ge=10.0, le=45.0)
+    rain_rate_mm_hr: float = Field(25.0, ge=0.0, le=80.0)
+    cloud_cover_pct: float = Field(35.0, ge=0.0, le=100.0)
+    bandwidth_mhz: float = Field(500.0, ge=50.0, le=2000.0)
+    tx_eirp_dbw: float = Field(44.0, ge=30.0, le=85.0)
+    rx_g_over_t_db_k: float = Field(24.0, ge=5.0, le=45.0)
+    site_diversity_active: bool = Field(False)
+    diversity_backup_rain_mm_hr: float = Field(1.5, ge=0.0, le=80.0)
+    diversity_backup_cloud_pct: float = Field(10.0, ge=0.0, le=100.0)
+
+
 @app.get("/health")
 def health_check() -> Dict[str, Any]:
     return {
         "status": "NOMINAL",
         "service": "helios-orbital-engine",
-        "version": "2.0.0",
+        "version": "3.0.0",
         "constants": {
             "gm_earth_km3_s2": GM_EARTH,
             "r_earth_km": R_EARTH,
@@ -224,5 +241,26 @@ def compute_solar_drag_and_kessler(payload: SolarDragRequest) -> Dict[str, Any]:
             launch_cadence_per_year=payload.launch_cadence_per_year,
         )
         return solar_drag_to_dict(result)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/link/budget")
+def evaluate_feeder_link_budget(payload: LinkBudgetRequest) -> Dict[str, Any]:
+    try:
+        result = compute_link_budget(
+            altitude_km=payload.altitude_km,
+            elevation_deg=payload.elevation_deg,
+            carrier_freq_ghz=payload.carrier_freq_ghz,
+            rain_rate_mm_hr=payload.rain_rate_mm_hr,
+            cloud_cover_pct=payload.cloud_cover_pct,
+            bandwidth_mhz=payload.bandwidth_mhz,
+            tx_eirp_dbw=payload.tx_eirp_dbw,
+            rx_g_over_t_db_k=payload.rx_g_over_t_db_k,
+            site_diversity_active=payload.site_diversity_active,
+            diversity_backup_rain_mm_hr=payload.diversity_backup_rain_mm_hr,
+            diversity_backup_cloud_pct=payload.diversity_backup_cloud_pct,
+        )
+        return link_budget_to_dict(result)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

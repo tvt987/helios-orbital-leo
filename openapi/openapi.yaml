@@ -1,12 +1,13 @@
 openapi: 3.1.0
 info:
   title: Helios Orbital LEO Astrodynamics Engine API
-  version: 2.0.0
+  version: 3.0.0
   description: >
     Deterministic Walker-Delta LEO satellite constellation solver, Optical Inter-Satellite Laser Link (ISL)
     Dijkstra shortest-path router vs subsea optical fiber baseline, Foster-1992 2D B-plane Kessler debris
     conjunction assessment, Hohmann/Tsiolkovsky avoidance burn calculator, Harris-Priester geomagnetic solar
-    storm drag decay & FCC 5-year de-orbit / 50-year Kessler cascade simulator, and NORAD TLE / CCSDS CDM export.
+    storm drag decay & FCC 5-year de-orbit / 50-year Kessler cascade simulator, ITU-R P.838 Ka-band vs 1550 nm
+    Optical Feeder-Link Budget & Site Diversity engine, and NORAD TLE / CCSDS CDM export.
   contact:
     name: Truong Van Tinh
     url: https://github.com/tvt987/helios-orbital-leo
@@ -229,6 +230,27 @@ paths:
                 $ref: "#/components/schemas/SolarDragKesslerResult"
         "400":
           description: Invalid space weather or shell parameter
+        "422":
+          description: Request schema validation error
+  /api/v1/link/budget:
+    post:
+      summary: Compute Ka-Band vs 1550 nm Optical Feeder-Link Budget, ITU-R P.838 Rain Fade, DVB-S2X ACM & Site Diversity
+      operationId: evaluateFeederLinkBudget
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LinkBudgetRequest"
+      responses:
+        "200":
+          description: Slant range, Friis FSPL, rain fade, C/N0, DVB-S2X MODCOD throughput, optical FSO & elevation curve
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LinkBudgetResult"
+        "400":
+          description: Invalid link budget parameter
         "422":
           description: Request schema validation error
 components:
@@ -631,3 +653,127 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/KesslerYearPoint"
+    LinkBudgetRequest:
+      type: object
+      properties:
+        altitude_km:
+          type: number
+          default: 550.0
+          minimum: 200.0
+          maximum: 2000.0
+        elevation_deg:
+          type: number
+          default: 35.0
+          minimum: 10.0
+          maximum: 90.0
+        carrier_freq_ghz:
+          type: number
+          default: 28.0
+          minimum: 10.0
+          maximum: 45.0
+        rain_rate_mm_hr:
+          type: number
+          default: 25.0
+          minimum: 0.0
+          maximum: 80.0
+        cloud_cover_pct:
+          type: number
+          default: 35.0
+          minimum: 0.0
+          maximum: 100.0
+        bandwidth_mhz:
+          type: number
+          default: 500.0
+          minimum: 50.0
+          maximum: 2000.0
+        tx_eirp_dbw:
+          type: number
+          default: 44.0
+        rx_g_over_t_db_k:
+          type: number
+          default: 24.0
+        site_diversity_active:
+          type: boolean
+          default: false
+        diversity_backup_rain_mm_hr:
+          type: number
+          default: 1.5
+        diversity_backup_cloud_pct:
+          type: number
+          default: 10.0
+    LinkElevationPoint:
+      type: object
+      properties:
+        elevation_deg:
+          type: number
+        slant_range_km:
+          type: number
+        fspl_db:
+          type: number
+        rain_fade_db:
+          type: number
+        es_n0_margin_db:
+          type: number
+        ka_throughput_mbps:
+          type: number
+        ka_diversity_throughput_mbps:
+          type: number
+        optical_throughput_mbps:
+          type: number
+    LinkBudgetResult:
+      type: object
+      properties:
+        altitude_km:
+          type: number
+        elevation_deg:
+          type: number
+        carrier_freq_ghz:
+          type: number
+        slant_range_km:
+          type: number
+        fspl_db:
+          type: number
+        gaseous_loss_db:
+          type: number
+        rain_specific_atten_db_km:
+          type: number
+        rain_fade_db:
+          type: number
+        total_rf_path_loss_db:
+          type: number
+        c_n0_db_hz:
+          type: number
+        es_n0_db:
+          type: number
+        eb_n0_db:
+          type: number
+        eb_n0_margin_db:
+          type: number
+        active_modcod:
+          type: string
+        spectral_efficiency_bps_hz:
+          type: number
+        ka_throughput_mbps:
+          type: number
+        primary_ka_throughput_mbps:
+          type: number
+        diversity_ka_throughput_mbps:
+          type: number
+        diversity_gain_mbps:
+          type: number
+        optical_cloud_atten_db:
+          type: number
+        optical_margin_db:
+          type: number
+        optical_throughput_mbps:
+          type: number
+        recommended_bearer:
+          type: string
+          enum: [OPTICAL_1550NM, KA_BAND_RF, SITE_DIVERSITY_REQUIRED]
+        link_status:
+          type: string
+          enum: [NOMINAL_HIGH_CAPACITY, DEGRADED_ACM_STEPDOWN, RAIN_FADE_OUTAGE]
+        elevation_curve:
+          type: array
+          items:
+            $ref: "#/components/schemas/LinkElevationPoint"

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { COPY, MissionCopy } from "../i18n";
 import {
   C_VACUUM_KM_S,
   FCC_DEORBIT_MAX_YEARS,
@@ -12,8 +13,12 @@ import {
   computeActiveDeorbitBurn,
   computeExosphericTempK,
   computeFoster2DPc,
+  computeFsplDb,
+  computeIturRainFadeDb,
   computeKeplerianMetrics,
+  computeLinkBudget,
   computeNaturalDeorbitLifetimeYr,
+  computeSlantRangeKm,
   computeThermosphericDensity,
   computeTleChecksum,
   eciToLatLon,
@@ -24,6 +29,7 @@ import {
   hasUnobstructedLos,
   latLonToEci,
   routeIslVsFiber,
+  selectDvbs2xModcod,
   simulateSolarDragAndKessler,
 } from "./orbitalEngine";
 
@@ -436,19 +442,225 @@ describe("Helios Orbital LEO Astrodynamics Twin", () => {
     expect(() => simulateSolarDragAndKessler({ ballisticCoeffKgM2: 5 })).toThrow();
   });
 
-  it("assembles complete HELIOS-DOSSIER-2.0 Mission Risk Dossier with 6 decade checkpoints", () => {
+  it("assembles complete HELIOS-DOSSIER-3.0 Mission Risk Dossier with feeder link audit and 6 decade checkpoints", () => {
     const c = generateWalkerDeltaConstellation({ altitudeKm: 550, totalSats: 72, numPlanes: 6 });
     const r = routeIslVsFiber("NYC", "TYO", { altitudeKm: 550, totalSats: 72, numPlanes: 6 });
     const a = assessConjunctionAndAvoidance({ altitudeKm: 550 });
     const s = simulateSolarDragAndKessler({ altitudeKm: 550, activeSatellites: 72 });
-    const dossier = buildMissionRiskDossier(c, r, a, true, s);
+    const lb = computeLinkBudget({ altitudeKm: 550, elevationDeg: 35, rainRateMmHr: 25 });
+    const dossier = buildMissionRiskDossier(c, r, a, true, s, lb);
 
-    expect(dossier.SCHEMA_VERSION).toBe("HELIOS-DOSSIER-2.0");
+    expect(dossier.SCHEMA_VERSION).toBe("HELIOS-DOSSIER-3.0");
     expect(dossier.SHELL_SUMMARY.ALTITUDE_KM).toBe(550);
     expect(dossier.OPTICAL_ROUTING_AUDIT.CORRIDOR).toBe("NYC->TYO");
     expect(dossier.CONJUNCTION_AUDIT.BURN_EXECUTED).toBe(true);
     expect(dossier.SPACE_WEATHER_AND_FCC_AUDIT.FCC_5YR_COMPLIANT).toBe(true);
     expect(dossier.KESSLER_50YR_PROJECTION.DECADE_CHECKPOINTS).toHaveLength(6);
     expect(dossier.KESSLER_50YR_PROJECTION.DECADE_CHECKPOINTS[5].year).toBe(50);
+    expect(dossier.FEEDER_LINK_BUDGET_AUDIT?.ACTIVE_MODCOD).toBe("8PSK 3/5");
+    expect(dossier.FEEDER_LINK_BUDGET_AUDIT?.KA_THROUGHPUT_MBPS).toBeCloseTo(809.1, 1);
+  });
+
+  // --- v3.0 Ka-Band vs 1550 nm Optical Feeder-Link Budget & ITU-R Site Diversity Tests ---
+
+  it("computes exact spherical-Earth slant range at zenith and monotonically across elevation", () => {
+    const d90 = computeSlantRangeKm(550, 90);
+    const d45 = computeSlantRangeKm(550, 45);
+    const d35 = computeSlantRangeKm(550, 35);
+    const d10 = computeSlantRangeKm(550, 10);
+    expect(d90).toBeCloseTo(550, 6);
+    expect(d10).toBeGreaterThan(d35);
+    expect(d35).toBeGreaterThan(d45);
+    expect(d45).toBeGreaterThan(d90);
+    expect(d35).toBeCloseTo(891.53, 1);
+    expect(d10).toBeCloseTo(1815.08, 1);
+  });
+
+  it("verifies Friis FSPL monotonicity with slant range and 6.02 dB frequency doubling law", () => {
+    const f14 = computeFsplDb(891.53, 14);
+    const f28 = computeFsplDb(891.53, 28);
+    const f40 = computeFsplDb(891.53, 40);
+    expect(f28 - f14).toBeCloseTo(6.0206, 3);
+    expect(f40).toBeGreaterThan(f28);
+
+    const near = computeFsplDb(550, 28);
+    const far = computeFsplDb(1815.08, 28);
+    expect(near).toBeCloseTo(176.2, 1);
+    expect(far).toBeGreaterThan(near);
+  });
+
+  it("computes ITU-R P.838 rain fade zero in clear sky and surging above 30 dB in monsoon", () => {
+    const r0 = computeIturRainFadeDb(28, 35, 0);
+    expect(r0.specificAttenDbKm).toBe(0);
+    expect(r0.rainFadeDb).toBe(0);
+
+    const r12 = computeIturRainFadeDb(28, 35, 12);
+    const r25 = computeIturRainFadeDb(28, 35, 25);
+    const r65 = computeIturRainFadeDb(28, 35, 65);
+    expect(r12.rainFadeDb).toBeGreaterThan(0);
+    expect(r25.rainFadeDb).toBeGreaterThan(r12.rainFadeDb);
+    expect(r65.rainFadeDb).toBeGreaterThan(r25.rainFadeDb);
+    expect(r65.rainFadeDb).toBeGreaterThan(30);
+  });
+
+  it("increases ITU-R rain fade at higher RF frequency and lower elevation angles", () => {
+    const ku = computeIturRainFadeDb(14, 35, 30).rainFadeDb;
+    const ka = computeIturRainFadeDb(28, 35, 30).rainFadeDb;
+    const qv = computeIturRainFadeDb(40, 35, 30).rainFadeDb;
+    expect(qv).toBeGreaterThan(ka);
+    expect(ka).toBeGreaterThan(ku);
+
+    const highEl = computeIturRainFadeDb(28, 75, 30).rainFadeDb;
+    const lowEl = computeIturRainFadeDb(28, 15, 30).rainFadeDb;
+    expect(lowEl).toBeGreaterThan(highEl);
+  });
+
+  it("steps down ETSI DVB-S2X ACM MODCOD ladder cleanly into VL-SNR and LINK_OUTAGE", () => {
+    const hi = selectDvbs2xModcod(24);
+    expect(hi.modcod).toBe("256APSK 3/4");
+    expect(hi.spectralEff).toBe(5.9);
+    expect(hi.marginDb).toBeCloseTo(4.4, 5);
+
+    const mid = selectDvbs2xModcod(11);
+    expect(mid.modcod).toBe("16APSK 3/4");
+
+    const vlsnr = selectDvbs2xModcod(-1.5);
+    expect(vlsnr.modcod).toBe("QPSK 1/4 VL-SNR");
+
+    const out = selectDvbs2xModcod(-6.0);
+    expect(out.modcod).toBe("LINK_OUTAGE");
+    expect(out.spectralEff).toBe(0);
+    expect(out.marginDb).toBeLessThan(0);
+  });
+
+  it("matches exact Python 3.12 backend numerical parity for Ka-Band/Optical link budget", () => {
+    const res = computeLinkBudget({
+      altitudeKm: 550,
+      elevationDeg: 35,
+      carrierFreqGhz: 28,
+      rainRateMmHr: 25,
+      cloudCoverPct: 35,
+      bandwidthMhz: 500,
+      txEirpDbw: 44,
+      rxGOverTDbK: 24,
+      siteDiversityActive: false,
+    });
+    expect(res.slantRangeKm).toBeCloseTo(891.53, 2);
+    expect(res.fsplDb).toBeCloseTo(180.39, 2);
+    expect(res.rainFadeDb).toBeCloseTo(19.9, 2);
+    expect(res.cN0DbHz).toBeCloseTo(93.71, 2);
+    expect(res.esN0Db).toBeCloseTo(7.13, 2);
+    expect(res.ebN0MarginDb).toBeCloseTo(1.63, 2);
+    expect(res.activeModcod).toBe("8PSK 3/5");
+    expect(res.kaThroughputMbps).toBeCloseTo(809.1, 1);
+    expect(res.diversityKaThroughputMbps).toBeCloseTo(2681.8, 1);
+  });
+
+  it("proves 1-click Site Diversity Handover recovers >1.4 Gbps feeder throughput during 65 mm/hr monsoon", () => {
+    const outage = computeLinkBudget({
+      elevationDeg: 35,
+      rainRateMmHr: 65,
+      cloudCoverPct: 92,
+      siteDiversityActive: false,
+    });
+    expect(outage.activeModcod).toBe("LINK_OUTAGE");
+    expect(outage.kaThroughputMbps).toBe(0);
+    expect(outage.linkStatus).toBe("RAIN_FADE_OUTAGE");
+    expect(outage.recommendedBearer).toBe("SITE_DIVERSITY_REQUIRED");
+    expect(outage.diversityGainMbps).toBeGreaterThan(1400);
+
+    const restored = computeLinkBudget({
+      elevationDeg: 35,
+      rainRateMmHr: 65,
+      cloudCoverPct: 92,
+      siteDiversityActive: true,
+    });
+    expect(restored.kaThroughputMbps).toBeGreaterThan(1400);
+    expect(restored.opticalThroughputMbps).toBe(10000);
+    expect(restored.linkStatus).toBe("NOMINAL_HIGH_CAPACITY");
+  });
+
+  it("selects 1550 nm Optical FSO in clear sky and Ka-Band RF under heavy cloud cover", () => {
+    const clear = computeLinkBudget({ elevationDeg: 35, rainRateMmHr: 0, cloudCoverPct: 5 });
+    expect(clear.recommendedBearer).toBe("OPTICAL_1550NM");
+    expect(clear.opticalThroughputMbps).toBe(10000);
+
+    const cloudy = computeLinkBudget({ elevationDeg: 35, rainRateMmHr: 12, cloudCoverPct: 60 });
+    expect(cloudy.opticalThroughputMbps).toBe(0);
+    expect(cloudy.kaThroughputMbps).toBeGreaterThan(1400);
+    expect(cloudy.recommendedBearer).toBe("KA_BAND_RF");
+  });
+
+  it("generates monotonic 11-point elevation sweep curve (10 deg to 90 deg)", () => {
+    const res = computeLinkBudget({ elevationDeg: 35, rainRateMmHr: 25, cloudCoverPct: 35 });
+    expect(res.elevationCurve).toHaveLength(11);
+    expect(res.elevationCurve[0].elevationDeg).toBe(10);
+    expect(res.elevationCurve[10].elevationDeg).toBe(90);
+    for (let i = 0; i < res.elevationCurve.length - 1; i++) {
+      expect(res.elevationCurve[i].slantRangeKm).toBeGreaterThan(res.elevationCurve[i + 1].slantRangeKm);
+      expect(res.elevationCurve[i].fsplDb).toBeGreaterThan(res.elevationCurve[i + 1].fsplDb);
+      expect(res.elevationCurve[i].kaDiversityThroughputMbps).toBeGreaterThanOrEqual(
+        res.elevationCurve[i].kaThroughputMbps
+      );
+    }
+  });
+
+  it("scales Ka feeder throughput with channel bandwidth and receiver C/N0 linearly with EIRP", () => {
+    const bw250 = computeLinkBudget({ bandwidthMhz: 250, rainRateMmHr: 0 });
+    const bw1000 = computeLinkBudget({ bandwidthMhz: 1000, rainRateMmHr: 0 });
+    expect(bw1000.kaThroughputMbps).toBeGreaterThan(bw250.kaThroughputMbps * 2.5);
+
+    const low = computeLinkBudget({ txEirpDbw: 34, rainRateMmHr: 15 });
+    const hi = computeLinkBudget({ txEirpDbw: 54, rainRateMmHr: 15 });
+    expect(hi.cN0DbHz).toBeCloseTo(low.cN0DbHz + 20, 1);
+    expect(hi.kaThroughputMbps).toBeGreaterThan(low.kaThroughputMbps);
+  });
+
+  it("demonstrates 14 GHz Ku-band superior rain-fade resilience over 28 GHz Ka-band in heavy rain", () => {
+    const ku = computeLinkBudget({ carrierFreqGhz: 14, elevationDeg: 35, rainRateMmHr: 45 });
+    const ka = computeLinkBudget({ carrierFreqGhz: 28, elevationDeg: 35, rainRateMmHr: 45 });
+    expect(ku.rainFadeDb).toBeLessThan(ka.rainFadeDb / 2);
+    expect(ku.kaThroughputMbps).toBeGreaterThan(ka.kaThroughputMbps);
+  });
+
+  it("blocks 1550 nm optical feeder under low-elevation overcast clouds (>50 dB attenuation)", () => {
+    const clearLow = computeLinkBudget({ elevationDeg: 10, rainRateMmHr: 0, cloudCoverPct: 5 });
+    const cloudLow = computeLinkBudget({ elevationDeg: 10, rainRateMmHr: 0, cloudCoverPct: 85 });
+    expect(clearLow.opticalThroughputMbps).toBeGreaterThanOrEqual(5000);
+    expect(cloudLow.opticalThroughputMbps).toBe(0);
+    expect(cloudLow.opticalCloudAttenDb).toBeGreaterThan(50);
+  });
+
+  it("rejects out-of-range elevation, rain rate, frequency, and cloud cover inputs", () => {
+    expect(() => computeLinkBudget({ elevationDeg: 4 })).toThrow();
+    expect(() => computeLinkBudget({ rainRateMmHr: 95 })).toThrow();
+    expect(() => computeLinkBudget({ carrierFreqGhz: 60 })).toThrow();
+    expect(() => computeLinkBudget({ cloudCoverPct: 120 })).toThrow();
+    expect(() => computeLinkBudget({ bandwidthMhz: 10 })).toThrow();
+  });
+
+  it("produces deterministic repeatable link budgets across identical inputs", () => {
+    const a = computeLinkBudget({ elevationDeg: 25, rainRateMmHr: 32, cloudCoverPct: 50, carrierFreqGhz: 28 });
+    const b = computeLinkBudget({ elevationDeg: 25, rainRateMmHr: 32, cloudCoverPct: 50, carrierFreqGhz: 28 });
+    expect(a).toEqual(b);
+  });
+
+  it("enforces complete EN and VI i18n dictionary key parity with zero empty strings", () => {
+    const enKeys = (Object.keys(COPY.EN) as Array<keyof MissionCopy>).sort();
+    const viKeys = (Object.keys(COPY.VI) as Array<keyof MissionCopy>).sort();
+    expect(viKeys).toEqual(enKeys);
+    for (const key of enKeys) {
+      expect(COPY.EN[key].trim().length).toBeGreaterThan(0);
+      expect(COPY.VI[key].trim().length).toBeGreaterThan(0);
+    }
+  });
+
+  it("enforces strict zero-emoji invariant across all EN and VI Mission Control UI strings", () => {
+    const emojiRe = /[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u;
+    for (const locale of ["EN", "VI"] as const) {
+      for (const value of Object.values(COPY[locale])) {
+        expect(emojiRe.test(value)).toBe(false);
+      }
+    }
   });
 });

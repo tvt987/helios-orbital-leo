@@ -17,6 +17,10 @@ export interface MissionCopy {
   tab02: string;
   tab03: string;
   tab04: string;
+  tab05: string;
+  loadingScene: string;
+  loadingWorkbench: string;
+  loadingAnalytics: string;
   viewportTitlePrefix: string;
   viewportHint: string;
   camOrbit: string;
@@ -135,6 +139,39 @@ export interface MissionCopy {
   regimeSelfCleaning: string;
   regimeElevated: string;
   regimeSupercritical: string;
+  // Tab 05: Ka-Band vs 1550 nm Optical Feeder-Link Budget & Site Diversity
+  tab05Header: string;
+  tab05Sub: string;
+  linkPresetsLabel: string;
+  presetClearSky: string;
+  presetModerateRain: string;
+  presetTropicalStorm: string;
+  presetMonsoon65: string;
+  presetQv40Ghz: string;
+  elevationAngleLabel: string;
+  carrierFreqLabel: string;
+  rainRateLabel: string;
+  cloudCoverLabel: string;
+  bandwidthLabel: string;
+  diversityActivateBtn: string;
+  diversityActiveBtn: string;
+  diversityRecoveryNote: string;
+  slantFsplLabel: string;
+  rainFadeLabel: string;
+  cn0ModcodLabel: string;
+  feederThroughputLabel: string;
+  opticalCompareLabel: string;
+  recommendedBearerLabel: string;
+  linkCurveTitle: string;
+  linkCurveLegendPrimary: string;
+  linkCurveLegendDiversity: string;
+  linkCurveLegendMargin: string;
+  linkStatusNominal: string;
+  linkStatusDegraded: string;
+  linkStatusOutage: string;
+  bearerOptical: string;
+  bearerKaRf: string;
+  bearerDiversityReq: string;
   // Analytics Charts & Footer
   rttChartTitle: string;
   rttChartSub: string;
@@ -158,23 +195,27 @@ export interface MissionCopy {
 
 export const COPY: Record<Locale, MissionCopy> = {
   EN: {
-    brandKicker: "HELIOS ORBITAL FDS // DETERMINISTIC LEO ASTRODYNAMICS TWIN v2.0",
-    brandTitle: "HELIOS-ORBITAL-LEO // OPTICAL ISL ROUTING, KESSLER & SOLAR DRAG",
+    brandKicker: "HELIOS ORBITAL FDS // DETERMINISTIC LEO ASTRODYNAMICS TWIN v3.0",
+    brandTitle: "HELIOS-ORBITAL-LEO // OPTICAL ISL, KESSLER, SOLAR DRAG & KA-BAND LINK",
     brandSub:
-      "WALKER-DELTA KEPLERIAN · VACUUM LASER DIJKSTRA · FOSTER-1992 B-PLANE · HARRIS-PRIESTER SOLAR DRAG & FCC 5-YR",
+      "WALKER-DELTA KEPLERIAN · LASER DIJKSTRA · FOSTER-1992 B-PLANE · HARRIS-PRIESTER DRAG · ITU-R P.838 KA/OPTICAL FEEDER",
     kpiVelocity: "ORBITAL VELOCITY",
     kpiPeriod: "ORBITAL PERIOD",
     kpiLaserRtt: "LASER RTT",
     kpiConjunctionPc: "CONJUNCTION Pc",
-    kpiSpaceWeather: "NOAA STORM / FCC",
+    kpiSpaceWeather: "NOAA / KA FEEDER",
     statusCamNominal: "CAM NOMINAL",
     statusConjunctionRed: "CONJUNCTION RED",
     statusConjunctionAmber: "CONJUNCTION AMBER",
     statusOrbitNominal: "ORBIT NOMINAL",
-    tab01: "01 // 3D LEO & ISL ROUTING",
-    tab02: "02 // KESSLER CONJUNCTION LAB",
-    tab03: "03 // CCSDS CDM & TLE EXPORT",
-    tab04: "04 // SOLAR STORM & KESSLER LAB",
+    tab01: "01 // 3D ISL ROUTING",
+    tab02: "02 // KESSLER CAM LAB",
+    tab03: "03 // CDM & TLE EXPORT",
+    tab04: "04 // SOLAR STORM LAB",
+    tab05: "05 // KA / OPTICAL LINK",
+    loadingScene: "INITIALIZING 3D WEBGL ORBITAL VIEWPORT...",
+    loadingWorkbench: "LOADING MISSION WORKBENCH MODULE...",
+    loadingAnalytics: "MOUNTING ANALYTICAL TELEMETRY STAGE...",
     viewportTitlePrefix: "3D ORBITAL TELEMETRY // WALKER-DELTA",
     viewportHint: "DRAG ORBIT · SCROLL ZOOM · CLICK SAT TO INSPECT",
     camOrbit: "ORBIT",
@@ -289,6 +330,38 @@ export const COPY: Record<Locale, MissionCopy> = {
     regimeSelfCleaning: "SELF-CLEANING SHELL",
     regimeElevated: "ELEVATED GROWTH",
     regimeSupercritical: "SUPERCRITICAL CASCADE",
+    tab05Header: "05 // KA-BAND VS 1550 NM OPTICAL FEEDER LINK & SITE DIVERSITY",
+    tab05Sub: "FRIIS FSPL · ITU-R P.838 RAIN FADE · DVB-S2X ACM",
+    linkPresetsLabel: "GATEWAY PROPAGATION & RAIN-FADE SCENARIOS",
+    presetClearSky: "CLEAR SKY (0 MM/HR)",
+    presetModerateRain: "MODERATE RAIN (12)",
+    presetTropicalStorm: "HEAVY STORM (25)",
+    presetMonsoon65: "SGN/SIN MONSOON (65)",
+    presetQv40Ghz: "Q/V-BAND 40 GHZ",
+    elevationAngleLabel: "ANTENNA ELEVATION ε",
+    carrierFreqLabel: "RF CARRIER FREQUENCY",
+    rainRateLabel: "ITU-R RAIN RATE R",
+    cloudCoverLabel: "OPTICAL CLOUD OPACITY",
+    bandwidthLabel: "CHANNEL BANDWIDTH",
+    diversityActivateBtn: "ENGAGE SITE DIVERSITY GATEWAY HANDOVER (DRY BACKUP)",
+    diversityActiveBtn: "SITE DIVERSITY ACTIVE — DRY BACKUP GATEWAY LOCKED",
+    diversityRecoveryNote: "BACKUP DRY GATEWAY (1.5 MM/HR, 10% CLOUD)",
+    slantFsplLabel: "SLANT RANGE & FRIIS FSPL",
+    rainFadeLabel: "ITU-R P.838 RAIN / CLOUD ATTEN",
+    cn0ModcodLabel: "RECEIVER C/N0 · DVB-S2X ACM",
+    feederThroughputLabel: "KA-BAND FEEDER THROUGHPUT",
+    opticalCompareLabel: "1550 NM OPTICAL FSO FEEDER",
+    recommendedBearerLabel: "OPTIMAL BEARER SELECTION",
+    linkCurveTitle: "ELEVATION (10°-90°) VS THROUGHPUT & RAIN-FADE MARGIN",
+    linkCurveLegendPrimary: "PRIMARY KA (MBPS)",
+    linkCurveLegendDiversity: "SITE DIVERSITY KA",
+    linkCurveLegendMargin: "PRIMARY MARGIN (dB)",
+    linkStatusNominal: "NOMINAL HIGH CAPACITY",
+    linkStatusDegraded: "ACM STEP-DOWN",
+    linkStatusOutage: "RAIN FADE OUTAGE",
+    bearerOptical: "1550 NM OPTICAL FSO",
+    bearerKaRf: "KA-BAND RF FEEDER",
+    bearerDiversityReq: "DIVERSITY HANDOVER REQ",
     rttChartTitle: "RTT BENCHMARK // LEO VACUUM OPTICAL ISL VS SUBSEA SMF-28 FIBER",
     rttChartSub: "C = 299,792 KM/S VS C/1.47 (1.25X TORTUOSITY)",
     rttLegendLeo: "LEO OPTICAL ISL RTT",
@@ -306,27 +379,31 @@ export const COPY: Record<Locale, MissionCopy> = {
     intrackAxisLabel: "IN-TRACK ΔT",
     outside3Sigma: "OUTSIDE 3σ",
     footerSpecs:
-      "HELIOS-ORBITAL-LEO v2.0.0 · WGS84 GM=398600.4418 KM^3/S^2 · R_EARTH=6371.0 KM · 100% DETERMINISTIC PARITY (PYTHON 3.12 / TYPESCRIPT)",
+      "HELIOS-ORBITAL-LEO v3.0.0 · WGS84 GM=398600.4418 KM^3/S^2 · ITU-R P.838 & DVB-S2X · 100% DETERMINISTIC PARITY (PYTHON 3.12 / TYPESCRIPT)",
     footerArchitect: "ARCHITECTED BY TRUONG VAN TINH (GITHUB.COM/TVT987)",
   },
   VI: {
-    brandKicker: "HELIOS ORBITAL FDS // BẢN SAO SỐ CƠ HỌC QUỸ ĐẠO LEO v2.0",
-    brandTitle: "HELIOS-ORBITAL-LEO // ĐỊNH TUYẾN LASER ISL, KESSLER & BÃO TỪ",
+    brandKicker: "HELIOS ORBITAL FDS // BẢN SAO SỐ CƠ HỌC QUỸ ĐẠO LEO v3.0",
+    brandTitle: "HELIOS-ORBITAL-LEO // LASER ISL, KESSLER, BÃO TỪ & LIÊN KẾT KA-BAND",
     brandSub:
-      "QUỸ ĐẠO WALKER-DELTA · DIJKSTRA LASER CHÂN KHÔNG · B-PLANE FOSTER-1992 · LỰC CẢN HARRIS-PRIESTER & CHUẨN FCC 5 NĂM",
+      "WALKER-DELTA · DIJKSTRA LASER · FOSTER-1992 B-PLANE · LỰC CẢN HARRIS-PRIESTER · NGÂN SÁCH LIÊN KẾT KA/QUANG ITU-R P.838",
     kpiVelocity: "VẬN TỐC QUỸ ĐẠO",
     kpiPeriod: "CHU KỲ QUỸ ĐẠO",
     kpiLaserRtt: "ĐỘ TRỄ LASER RTT",
     kpiConjunctionPc: "XÁC SUẤT VA CHẠM Pc",
-    kpiSpaceWeather: "BÃO TỪ NOAA / FCC",
+    kpiSpaceWeather: "NOAA / TRẠM KA",
     statusCamNominal: "NÉ VA CHẠM AN TOÀN",
     statusConjunctionRed: "BÁO ĐỘNG ĐỎ Pc",
     statusConjunctionAmber: "CẢNH BÁO VÀNG Pc",
     statusOrbitNominal: "QUỸ ĐẠO ỔN ĐỊNH",
-    tab01: "01 // VỆ TINH 3D & ĐỊNH TUYẾN ISL",
-    tab02: "02 // PHÒNG THÍ NGHIỆM NÉ RÁC KESSLER",
-    tab03: "03 // XUẤT CHUẨN CCSDS CDM & TLE",
-    tab04: "04 // BÃO MẶT TRỜI & HIỆU ỨNG KESSLER",
+    tab01: "01 // ĐỊNH TUYẾN ISL",
+    tab02: "02 // NÉ RÁC KESSLER",
+    tab03: "03 // XUẤT CDM & TLE",
+    tab04: "04 // BÃO TỪ & KESSLER",
+    tab05: "05 // LIÊN KẾT KA / QUANG",
+    loadingScene: "ĐANG KHỞI TẠO KHUNG HÌNH QUỸ ĐẠO 3D WEBGL...",
+    loadingWorkbench: "ĐANG TẢI PHÂN HỆ ĐIỀU KHIỂN SỨ MỆNH...",
+    loadingAnalytics: "ĐANG NẠP BIỂU ĐỒ PHÂN TÍCH TELEMETRY...",
     viewportTitlePrefix: "KHUNG HÌNH 3D QUỸ ĐẠO // WALKER-DELTA",
     viewportHint: "KÉO XOAY · CUỘN THU PHÓNG · NHẤP VỆ TINH ĐỂ SOI",
     camOrbit: "QUỸ ĐẠO",
@@ -441,6 +518,38 @@ export const COPY: Record<Locale, MissionCopy> = {
     regimeSelfCleaning: "TẦNG TỰ LÀM SẠCH",
     regimeElevated: "TĂNG TRƯỞNG CẢNH BÁO",
     regimeSupercritical: "DÂY CHUYỀN SIÊU TỚI HẠN",
+    tab05Header: "05 // NGÂN SÁCH LIÊN KẾT KA-BAND VS QUANG 1550 NM & PHÂN TẬP TRẠM",
+    tab05Sub: "SUY HAO FRIIS · SUY HAO MƯA ITU-R P.838 · DVB-S2X ACM",
+    linkPresetsLabel: "KỊCH BẢN TRUYỀN SÓNG & SUY HAO MƯA NHIỆT ĐỚI",
+    presetClearSky: "TRỜI QUANG (0 MM/H)",
+    presetModerateRain: "MƯA VỪA (12 MM/H)",
+    presetTropicalStorm: "MƯA LỚN (25 MM/H)",
+    presetMonsoon65: "MƯA BÃO SGN/SIN (65)",
+    presetQv40Ghz: "BĂNG TẦN Q/V 40 GHZ",
+    elevationAngleLabel: "GÓC NGẨNG ANTEN ε",
+    carrierFreqLabel: "TẦN SỐ SÓNG MANG RF",
+    rainRateLabel: "CƯỜNG ĐỘ MƯA ITU-R",
+    cloudCoverLabel: "ĐỘ CHE PHỦ MÂY QUANG",
+    bandwidthLabel: "BĂNG THÔNG KÊNH",
+    diversityActivateBtn: "KÍCH HOẠT CHUYỂN TRẠM PHÂN TẬP (TRẠM DỰ PHÒNG KHÔ)",
+    diversityActiveBtn: "PHÂN TẬP TRẠM ĐANG BẬT — KHÓA TRẠM DỰ PHÒNG KHÔ",
+    diversityRecoveryNote: "TRẠM DỰ PHÒNG KHÔ (1.5 MM/H, 10% MÂY)",
+    slantFsplLabel: "CỰ LY NGHIÊNG & SUY HAO FRIIS",
+    rainFadeLabel: "SUY HAO MƯA ITU-R / MÂY QUANG",
+    cn0ModcodLabel: "TỶ SỐ C/N0 · ĐIỀU CHẾ DVB-S2X",
+    feederThroughputLabel: "LƯU LƯỢNG TRẠM KA-BAND",
+    opticalCompareLabel: "LIÊN KẾT QUANG FSO 1550 NM",
+    recommendedBearerLabel: "KÊNH TRUYỀN TỐI ƯU",
+    linkCurveTitle: "GÓC NGẨNG (10°-90°) VS LƯU LƯỢNG & BIÊN DỰ TRỮ MƯA",
+    linkCurveLegendPrimary: "TRẠM CHÍNH KA (MBPS)",
+    linkCurveLegendDiversity: "PHÂN TẬP TRẠM KA",
+    linkCurveLegendMargin: "BIÊN DỰ TRỮ (dB)",
+    linkStatusNominal: "THÔNG LƯỢNG CAO ỔN ĐỊNH",
+    linkStatusDegraded: "GIẢM BẬC ĐIỀU CHẾ ACM",
+    linkStatusOutage: "MẤT TÍN HIỆU DO MƯA",
+    bearerOptical: "QUANG FSO 1550 NM",
+    bearerKaRf: "SÓNG VÔ TUYẾN KA-BAND",
+    bearerDiversityReq: "CẦN CHUYỂN TRẠM PHÂN TẬP",
     rttChartTitle: "SO SÁNH ĐỘ TRỄ RTT // LASER LEO CHÂN KHÔNG VS CÁP QUANG BIỂN",
     rttChartSub: "C = 299,792 KM/S VS C/1.47 (HỆ SỐ UỐN LƯỢN 1.25X)",
     rttLegendLeo: "LASER LEO RTT",
@@ -458,7 +567,7 @@ export const COPY: Record<Locale, MissionCopy> = {
     intrackAxisLabel: "LỆCH DỌC QUỸ ĐẠO ΔT",
     outside3Sigma: "NGOÀI 3σ",
     footerSpecs:
-      "HELIOS-ORBITAL-LEO v2.0.0 · WGS84 GM=398600.4418 KM^3/S^2 · R_EARTH=6371.0 KM · TƯƠNG ĐƯƠNG SỐ HỌC 100% (PYTHON 3.12 / TYPESCRIPT)",
+      "HELIOS-ORBITAL-LEO v3.0.0 · WGS84 GM=398600.4418 KM^3/S^2 · ITU-R P.838 & DVB-S2X · TƯƠNG ĐƯƠNG SỐ HỌC 100% (PYTHON 3.12 / TYPESCRIPT)",
     footerArchitect: "KIẾN TRÚC BỞI TRƯƠNG VĂN TÌNH (GITHUB.COM/TVT987)",
   },
 };

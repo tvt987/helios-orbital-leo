@@ -1,80 +1,40 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import {
-  DEBRIS_CATALOG,
   STATION_LIST,
   assessConjunctionAndAvoidance,
   buildMissionRiskDossier,
+  computeLinkBudget,
   generateWalkerDeltaConstellation,
   routeIslVsFiber,
   simulateSolarDragAndKessler,
 } from "./engines/orbitalEngine";
-import { CameraMode, OrbitalScene3D } from "./components/OrbitalScene3D";
-import { LatencyComparisonChart } from "./components/LatencyComparisonChart";
-import { BPlaneConjunctionPlot } from "./components/BPlaneConjunctionPlot";
-import { TelemetryExportPanel } from "./components/TelemetryExportPanel";
-import { SolarStormKesslerLab } from "./components/SolarStormKesslerLab";
+import type { CameraMode } from "./components/OrbitalScene3D";
+import type { ThreatPreset } from "./components/ConjunctionLabPanel";
 import { COPY, Locale } from "./i18n";
 
-type WorkbenchTab = "ROUTING" | "CONJUNCTION" | "TELEMETRY" | "SOLAR_STORM";
+const OrbitalScene3D = lazy(() =>
+  import("./components/OrbitalScene3D").then((m) => ({ default: m.OrbitalScene3D }))
+);
+const ConjunctionLabPanel = lazy(() =>
+  import("./components/ConjunctionLabPanel").then((m) => ({ default: m.ConjunctionLabPanel }))
+);
+const TelemetryExportPanel = lazy(() =>
+  import("./components/TelemetryExportPanel").then((m) => ({ default: m.TelemetryExportPanel }))
+);
+const SolarStormKesslerLab = lazy(() =>
+  import("./components/SolarStormKesslerLab").then((m) => ({ default: m.SolarStormKesslerLab }))
+);
+const LinkBudgetDiversityLab = lazy(() =>
+  import("./components/LinkBudgetDiversityLab").then((m) => ({ default: m.LinkBudgetDiversityLab }))
+);
+const LatencyComparisonChart = lazy(() =>
+  import("./components/LatencyComparisonChart").then((m) => ({ default: m.LatencyComparisonChart }))
+);
+const BPlaneConjunctionPlot = lazy(() =>
+  import("./components/BPlaneConjunctionPlot").then((m) => ({ default: m.BPlaneConjunctionPlot }))
+);
 
-interface ThreatPreset {
-  id: string;
-  label: string;
-  satId: string;
-  debrisId: string;
-  missRadialM: number;
-  missIntrackM: number;
-  hardBodyRadiusM: number;
-  relativeVelocityKmS: number;
-  deltaAltitudeKm: number;
-}
-
-const THREAT_PRESETS: ThreatPreset[] = [
-  {
-    id: "cosmos",
-    label: "COSMOS-1408 ASAT CRITICAL",
-    satId: "HEL-01-03",
-    debrisId: "COSMOS-1408-DEB-01",
-    missRadialM: 60,
-    missIntrackM: 60,
-    hardBodyRadiusM: 15,
-    relativeVelocityKmS: 11.4,
-    deltaAltitudeKm: 2.5,
-  },
-  {
-    id: "fengyun",
-    label: "FENGYUN-1C RETROGRADE",
-    satId: "HEL-02-05",
-    debrisId: "FENGYUN-1C-DEB-07",
-    missRadialM: 38,
-    missIntrackM: 52,
-    hardBodyRadiusM: 18,
-    relativeVelocityKmS: 14.2,
-    deltaAltitudeKm: 3.5,
-  },
-  {
-    id: "iridium",
-    label: "IRIDIUM-33 NEAR-MISS",
-    satId: "HEL-03-04",
-    debrisId: "IRIDIUM-33-DEB-14",
-    missRadialM: 95,
-    missIntrackM: 110,
-    hardBodyRadiusM: 14,
-    relativeVelocityKmS: 11.8,
-    deltaAltitudeKm: 2.0,
-  },
-  {
-    id: "amber",
-    label: "AMBER SCREENING PASS",
-    satId: "HEL-01-06",
-    debrisId: "SL-16-RB-FRAG-03",
-    missRadialM: 155,
-    missIntrackM: 185,
-    hardBodyRadiusM: 12,
-    relativeVelocityKmS: 9.6,
-    deltaAltitudeKm: 1.5,
-  },
-];
+type WorkbenchTab = "ROUTING" | "CONJUNCTION" | "TELEMETRY" | "SOLAR_STORM" | "LINK_BUDGET";
 
 const CORRIDOR_PRESETS: Array<{ label: string; origin: string; dest: string }> = [
   { label: "NYC -> TYO", origin: "NYC", dest: "TYO" },
@@ -84,6 +44,16 @@ const CORRIDOR_PRESETS: Array<{ label: string; origin: string; dest: string }> =
   { label: "NYC -> LON", origin: "NYC", dest: "LON" },
   { label: "LON -> FRA", origin: "LON", dest: "FRA" },
 ];
+
+const MissionSkeleton: React.FC<{ label: string; minHeight?: number }> = ({
+  label,
+  minHeight = 360,
+}) => (
+  <div className="panel panel-skeleton" style={{ minHeight: `${minHeight}px` }}>
+    <div className="skeleton-pulse-ring" />
+    <span className="skeleton-label">{label}</span>
+  </div>
+);
 
 export const App: React.FC = () => {
   const [locale, setLocale] = useState<Locale>("EN");
@@ -107,7 +77,7 @@ export const App: React.FC = () => {
   const [showIslMesh, setShowIslMesh] = useState<boolean>(true);
   const [showDebrisShell, setShowDebrisShell] = useState<boolean>(true);
 
-  // Kessler Debris Conjunction & Burn Lab State
+  // Tab 02: Kessler Debris Conjunction & Burn Lab State
   const [targetSatId, setTargetSatId] = useState<string>("HEL-01-03");
   const [debrisId, setDebrisId] = useState<string>("COSMOS-1408-DEB-01");
   const [missRadialM, setMissRadialM] = useState<number>(60);
@@ -127,6 +97,14 @@ export const App: React.FC = () => {
   const [pmdRate, setPmdRate] = useState<number>(0.9);
   const [initialDebrisCount, setInitialDebrisCount] = useState<number>(2400);
   const [launchCadence, setLaunchCadence] = useState<number>(120);
+
+  // Tab 05: Ka-Band vs 1550 nm Optical Feeder Link Budget & Site Diversity State
+  const [elevationDeg, setElevationDeg] = useState<number>(35);
+  const [carrierFreqGhz, setCarrierFreqGhz] = useState<number>(28);
+  const [rainRateMmHr, setRainRateMmHr] = useState<number>(25);
+  const [cloudCoverPct, setCloudCoverPct] = useState<number>(35);
+  const [bandwidthMhz, setBandwidthMhz] = useState<number>(500);
+  const [siteDiversityActive, setSiteDiversityActive] = useState<boolean>(false);
 
   const totalSats = numPlanes * satsPerPlane;
 
@@ -247,9 +225,39 @@ export const App: React.FC = () => {
     ]
   );
 
+  const linkBudget = useMemo(
+    () =>
+      computeLinkBudget({
+        altitudeKm,
+        elevationDeg,
+        carrierFreqGhz,
+        rainRateMmHr,
+        cloudCoverPct,
+        bandwidthMhz,
+        siteDiversityActive,
+      }),
+    [
+      altitudeKm,
+      elevationDeg,
+      carrierFreqGhz,
+      rainRateMmHr,
+      cloudCoverPct,
+      bandwidthMhz,
+      siteDiversityActive,
+    ]
+  );
+
   const missionDossier = useMemo(
-    () => buildMissionRiskDossier(constellation, routing, assessment, burnExecuted, solarKessler),
-    [constellation, routing, assessment, burnExecuted, solarKessler]
+    () =>
+      buildMissionRiskDossier(
+        constellation,
+        routing,
+        assessment,
+        burnExecuted,
+        solarKessler,
+        linkBudget
+      ),
+    [constellation, routing, assessment, burnExecuted, solarKessler, linkBudget]
   );
 
   const activeRisk = burnExecuted ? assessment.postBurnRiskLevel : assessment.preBurnRiskLevel;
@@ -379,22 +387,24 @@ export const App: React.FC = () => {
             <span className="kpi-chip-label">{t.kpiSpaceWeather}</span>
             <span
               className={`kpi-chip-value ${
-                kpIndex >= 7
+                linkBudget.kaThroughputMbps === 0
                   ? "coral"
-                  : !solarKessler.fcc5yrCompliant
-                    ? "gold"
-                    : "emerald"
+                  : linkBudget.kaThroughputMbps >= 1400
+                    ? "emerald"
+                    : "gold"
               }`}
             >
               {solarKessler.noaaStormScale.split("_")[0]} ·{" "}
-              {solarKessler.fcc5yrCompliant ? "FCC PASS" : "FCC >5YR"}
+              {linkBudget.kaThroughputMbps >= 1000
+                ? `${(linkBudget.kaThroughputMbps / 1000).toFixed(2)}G`
+                : `${linkBudget.kaThroughputMbps.toFixed(0)}M`}
             </span>
           </div>
         </div>
       </header>
 
-      {/* 4 Workbench Navigation Tabs */}
-      <nav className="tab-bar" aria-label="Mission Control Workbenches">
+      {/* 5 Workbench Navigation Tabs */}
+      <nav className="tab-bar tab-bar-5" aria-label="Mission Control Workbenches">
         <button
           type="button"
           className={`tab-btn ${activeTab === "ROUTING" ? "active" : ""}`}
@@ -423,30 +433,39 @@ export const App: React.FC = () => {
         >
           {t.tab04}
         </button>
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === "LINK_BUDGET" ? "active" : ""}`}
+          onClick={() => setActiveTab("LINK_BUDGET")}
+        >
+          {t.tab05}
+        </button>
       </nav>
 
-      {/* Main Split Mission Stage: Interactive 3D Viewport + Active Workbench Controls */}
+      {/* Main Split Mission Stage: Lazy-Loaded 3D Viewport + Active Workbench */}
       <main className="stage-grid">
-        <OrbitalScene3D
-          t={t}
-          constellation={constellation}
-          routing={routing}
-          originId={originId}
-          destinationId={destinationId}
-          targetSatId={safeTargetSatId}
-          onSelectTargetSat={handleSelectSatFrom3D}
-          conjunctionRisk={activeRisk}
-          burnExecuted={burnExecuted}
-          kpIndex={kpIndex}
-          cameraMode={cameraMode}
-          onCameraModeChange={setCameraMode}
-          showIslMesh={showIslMesh}
-          onToggleIslMesh={() => setShowIslMesh((v) => !v)}
-          showDebrisShell={showDebrisShell}
-          onToggleDebrisShell={() => setShowDebrisShell((v) => !v)}
-          timeWarp={timeWarp}
-          onTimeWarpChange={setTimeWarp}
-        />
+        <Suspense fallback={<MissionSkeleton label={t.loadingScene} minHeight={640} />}>
+          <OrbitalScene3D
+            t={t}
+            constellation={constellation}
+            routing={routing}
+            originId={originId}
+            destinationId={destinationId}
+            targetSatId={safeTargetSatId}
+            onSelectTargetSat={handleSelectSatFrom3D}
+            conjunctionRisk={activeRisk}
+            burnExecuted={burnExecuted}
+            kpIndex={kpIndex}
+            cameraMode={cameraMode}
+            onCameraModeChange={setCameraMode}
+            showIslMesh={showIslMesh}
+            onToggleIslMesh={() => setShowIslMesh((v) => !v)}
+            showDebrisShell={showDebrisShell}
+            onToggleDebrisShell={() => setShowDebrisShell((v) => !v)}
+            timeWarp={timeWarp}
+            onTimeWarpChange={setTimeWarp}
+          />
+        </Suspense>
 
         {/* Right Workbench Panel */}
         <section aria-label="Active Mission Workbench">
@@ -459,7 +478,6 @@ export const App: React.FC = () => {
                 </span>
               </div>
               <div className="panel-body">
-                {/* Quick Corridor Presets */}
                 <div className="field">
                   <div className="field-label">
                     <span>{t.corridorPresets}</span>
@@ -487,7 +505,6 @@ export const App: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Station Selectors */}
                 <div className="control-grid">
                   <div className="field">
                     <label className="field-label" htmlFor="origin-select">
@@ -527,7 +544,6 @@ export const App: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Walker-Delta Shell Parameters */}
                 <div className="control-grid">
                   <div className="field">
                     <label className="field-label" htmlFor="alt-range">
@@ -606,7 +622,6 @@ export const App: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Routing Physics Telemetry Cards */}
                 <div className="metric-grid">
                   <div
                     className={`metric-card ${
@@ -654,7 +669,6 @@ export const App: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Hop-by-Hop Optical Route Table with Mobile-Safe Scroll Container */}
                 <div>
                   <div className="field-label" style={{ marginBottom: "6px" }}>
                     <span>{t.dijkstraTelemetryTitle}</span>
@@ -706,336 +720,123 @@ export const App: React.FC = () => {
           )}
 
           {activeTab === "CONJUNCTION" && (
-            <div className="panel">
-              <div className="panel-header">
-                <span className="panel-title">{t.tab02Header}</span>
-                <span className="panel-subtitle">{t.tab02Sub}</span>
-              </div>
-              <div className="panel-body">
-                {/* Threat Scenario Presets */}
-                <div className="field">
-                  <div className="field-label">
-                    <span>{t.injectScenario}</span>
-                    <span className="field-value">{debrisId}</span>
-                  </div>
-                  <div className="preset-row">
-                    {THREAT_PRESETS.map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        className={`preset-btn ${
-                          debrisId === p.debrisId && !burnExecuted ? "active" : ""
-                        }`}
-                        onClick={() => applyThreatPreset(p)}
-                      >
-                        {p.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Protected Sat & Debris Selectors */}
-                <div className="control-grid">
-                  <div className="field">
-                    <label className="field-label" htmlFor="target-sat-select">
-                      <span>{t.protectedSat}</span>
-                      <span className="field-value">{safeTargetSatId}</span>
-                    </label>
-                    <select
-                      id="target-sat-select"
-                      className="select-input"
-                      value={safeTargetSatId}
-                      onChange={(e) => {
-                        setTargetSatId(e.target.value);
-                        setBurnExecuted(false);
-                      }}
-                    >
-                      {constellation.satellites.slice(0, 24).map((s) => (
-                        <option key={s.satId} value={s.satId}>
-                          {s.satId} (NORAD {s.noradId})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label className="field-label" htmlFor="debris-select">
-                      <span>{t.kesslerDebrisObj}</span>
-                      <span className="field-value">{t.activeTag}</span>
-                    </label>
-                    <select
-                      id="debris-select"
-                      className="select-input"
-                      value={debrisId}
-                      onChange={(e) => {
-                        setDebrisId(e.target.value);
-                        setBurnExecuted(false);
-                      }}
-                    >
-                      {DEBRIS_CATALOG.map((d) => (
-                        <option key={d.id} value={d.id}>
-                          {d.id} ({d.source})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                {/* Encounter Geometry & Burn Sliders */}
-                <div className="control-grid">
-                  <div className="field">
-                    <label className="field-label" htmlFor="miss-radial-range">
-                      <span>{t.radialMiss}</span>
-                      <span className="field-value">{missRadialM} M</span>
-                    </label>
-                    <input
-                      id="miss-radial-range"
-                      type="range"
-                      className="range-input"
-                      min={10}
-                      max={350}
-                      step={5}
-                      value={missRadialM}
-                      onChange={(e) => {
-                        setMissRadialM(Number(e.target.value));
-                        setBurnExecuted(false);
-                      }}
-                    />
-                  </div>
-                  <div className="field">
-                    <label className="field-label" htmlFor="miss-intrack-range">
-                      <span>{t.intrackMiss}</span>
-                      <span className="field-value">{missIntrackM} M</span>
-                    </label>
-                    <input
-                      id="miss-intrack-range"
-                      type="range"
-                      className="range-input"
-                      min={10}
-                      max={350}
-                      step={5}
-                      value={missIntrackM}
-                      onChange={(e) => {
-                        setMissIntrackM(Number(e.target.value));
-                        setBurnExecuted(false);
-                      }}
-                    />
-                  </div>
-                </div>
-
-                <div className="control-grid">
-                  <div className="field">
-                    <label className="field-label" htmlFor="dh-range">
-                      <span>{t.hohmannRaise}</span>
-                      <span className="field-value">+{deltaAltitudeKm.toFixed(1)} KM</span>
-                    </label>
-                    <input
-                      id="dh-range"
-                      type="range"
-                      className="range-input"
-                      min={0.5}
-                      max={10.0}
-                      step={0.5}
-                      value={deltaAltitudeKm}
-                      onChange={(e) => setDeltaAltitudeKm(Number(e.target.value))}
-                    />
-                  </div>
-                  <div className="field">
-                    <label className="field-label" htmlFor="lead-orbits-range">
-                      <span>{t.burnLeadTime}</span>
-                      <span className="field-value">
-                        {leadOrbits.toFixed(1)} {t.orbitsUnit}
-                      </span>
-                    </label>
-                    <input
-                      id="lead-orbits-range"
-                      type="range"
-                      className="range-input"
-                      min={0.5}
-                      max={2.5}
-                      step={0.5}
-                      value={leadOrbits}
-                      onChange={(e) => setLeadOrbits(Number(e.target.value))}
-                    />
-                  </div>
-                </div>
-
-                <div className="control-grid">
-                  <div className="field">
-                    <label className="field-label" htmlFor="mass-range">
-                      <span>{t.wetMass}</span>
-                      <span className="field-value">{wetMassKg} KG</span>
-                    </label>
-                    <input
-                      id="mass-range"
-                      type="range"
-                      className="range-input"
-                      min={120}
-                      max={800}
-                      step={20}
-                      value={wetMassKg}
-                      onChange={(e) => setWetMassKg(Number(e.target.value))}
-                    />
-                  </div>
-                  <div className="field">
-                    <label className="field-label" htmlFor="isp-select">
-                      <span>{t.thrusterIsp}</span>
-                      <span className="field-value">{ispS} S</span>
-                    </label>
-                    <select
-                      id="isp-select"
-                      className="select-input"
-                      value={ispS}
-                      onChange={(e) => setIspS(Number(e.target.value))}
-                    >
-                      <option value={230}>LMP-103S GREEN MONOPROP (230 s)</option>
-                      <option value={220}>HYDRAZINE CHEMICAL CAM (220 s)</option>
-                      <option value={1600}>KRYPTON HALL-EFFECT ION (1600 s)</option>
-                    </select>
-                  </div>
-                </div>
-
-                {/* Primary Maneuver Command */}
-                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                  <button
-                    type="button"
-                    className={`action-btn ${!burnExecuted ? "burn-armed" : ""}`}
-                    style={{ flex: 1 }}
-                    onClick={handleExecuteAvoidanceBurn}
-                  >
-                    {burnExecuted
-                      ? `${t.avoidanceActivePrefix} (+${deltaAltitudeKm.toFixed(1)} KM)`
-                      : t.executeBurn}
-                  </button>
-                  {burnExecuted && (
-                    <button
-                      type="button"
-                      className="action-btn secondary"
-                      style={{ width: "auto", whiteSpace: "nowrap" }}
-                      onClick={handleResetConjunction}
-                    >
-                      {t.resetThreat}
-                    </button>
-                  )}
-                </div>
-
-                {/* Burn & Tsiolkovsky Telemetry Cards */}
-                <div className="metric-grid-3">
-                  <div
-                    className={`metric-card ${burnExecuted ? "highlight-emerald" : "highlight-coral"}`}
-                  >
-                    <span className="metric-label">{t.activeMissDist}</span>
-                    <span className={`metric-val ${burnExecuted ? "emerald" : "coral"}`}>
-                      {burnExecuted
-                        ? `${assessment.postBurnMissKm.toFixed(2)} km`
-                        : `${(assessment.preBurnMissKm * 1000).toFixed(0)} m`}
-                    </span>
-                    <span className="metric-note">
-                      {burnExecuted
-                        ? `PRE: ${(assessment.preBurnMissKm * 1000).toFixed(0)} m`
-                        : `POST: ${assessment.postBurnMissKm.toFixed(2)} km`}
-                    </span>
-                  </div>
-                  <div className="metric-card highlight-ice">
-                    <span className="metric-label">{t.hohmannTotalDv}</span>
-                    <span className="metric-val ice">
-                      {assessment.totalDeltaVMS.toFixed(3)} m/s
-                    </span>
-                    <span className="metric-note">
-                      Δv1 {assessment.deltaV1MS.toFixed(3)} + Δv2 {assessment.deltaV2MS.toFixed(3)}
-                    </span>
-                  </div>
-                  <div className="metric-card">
-                    <span className="metric-label">{t.tsiolkovskyMass}</span>
-                    <span className="metric-val gold">
-                      {assessment.propellantMassG.toFixed(1)} g
-                    </span>
-                    <span className="metric-note">
-                      m0={wetMassKg}kg · Isp={ispS}s
-                    </span>
-                  </div>
-                </div>
-
-                <div className="metric-grid">
-                  <div className="metric-card">
-                    <span className="metric-label">{t.radialPhasingClearance}</span>
-                    <span className="metric-val emerald">
-                      +{assessment.radialShiftKm.toFixed(2)} / +
-                      {assessment.alongTrackShiftKm.toFixed(2)} km
-                    </span>
-                    <span className="metric-note">
-                      {t.newOrbitPrefix}: {assessment.postBurnAltitudeKm.toFixed(2)} KM CIRCULAR
-                    </span>
-                  </div>
-                  <div className="metric-card">
-                    <span className="metric-label">{t.prePostFosterPc}</span>
-                    <span className="metric-val">
-                      <span style={{ color: "var(--coral)" }}>
-                        {assessment.preBurnPc.toExponential(2)}
-                      </span>{" "}
-                      -&gt;{" "}
-                      <span style={{ color: "var(--emerald)" }}>
-                        {assessment.postBurnPc < 1e-12
-                          ? "<1e-12"
-                          : assessment.postBurnPc.toExponential(1)}
-                      </span>
-                    </span>
-                    <span className="metric-note">
-                      {t.statusLabel}: {assessment.preBurnRiskLevel} -&gt;{" "}
-                      {assessment.postBurnRiskLevel}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </div>
+            <Suspense fallback={<MissionSkeleton label={t.loadingWorkbench} minHeight={560} />}>
+              <ConjunctionLabPanel
+                t={t}
+                constellation={constellation}
+                assessment={assessment}
+                safeTargetSatId={safeTargetSatId}
+                debrisId={debrisId}
+                missRadialM={missRadialM}
+                missIntrackM={missIntrackM}
+                deltaAltitudeKm={deltaAltitudeKm}
+                leadOrbits={leadOrbits}
+                wetMassKg={wetMassKg}
+                ispS={ispS}
+                burnExecuted={burnExecuted}
+                onApplyPreset={applyThreatPreset}
+                onTargetSatChange={(val) => {
+                  setTargetSatId(val);
+                  setBurnExecuted(false);
+                }}
+                onDebrisChange={(val) => {
+                  setDebrisId(val);
+                  setBurnExecuted(false);
+                }}
+                onMissRadialChange={(val) => {
+                  setMissRadialM(val);
+                  setBurnExecuted(false);
+                }}
+                onMissIntrackChange={(val) => {
+                  setMissIntrackM(val);
+                  setBurnExecuted(false);
+                }}
+                onDeltaAltitudeChange={setDeltaAltitudeKm}
+                onLeadOrbitsChange={setLeadOrbits}
+                onWetMassChange={setWetMassKg}
+                onIspChange={setIspS}
+                onExecuteBurn={handleExecuteAvoidanceBurn}
+                onResetConjunction={handleResetConjunction}
+              />
+            </Suspense>
           )}
 
           {activeTab === "TELEMETRY" && (
-            <TelemetryExportPanel
-              t={t}
-              constellation={constellation}
-              assessment={assessment}
-              burnExecuted={burnExecuted}
-              dossier={missionDossier}
-            />
+            <Suspense fallback={<MissionSkeleton label={t.loadingWorkbench} minHeight={560} />}>
+              <TelemetryExportPanel
+                t={t}
+                constellation={constellation}
+                assessment={assessment}
+                burnExecuted={burnExecuted}
+                dossier={missionDossier}
+              />
+            </Suspense>
           )}
 
           {activeTab === "SOLAR_STORM" && (
-            <SolarStormKesslerLab
-              t={t}
-              altitudeKm={altitudeKm}
-              onAltitudeChange={setAltitudeKm}
-              f107Sfu={f107Sfu}
-              onF107Change={setF107Sfu}
-              kpIndex={kpIndex}
-              onKpChange={setKpIndex}
-              ballisticCoeff={ballisticCoeff}
-              onBallisticCoeffChange={setBallisticCoeff}
-              pmdRate={pmdRate}
-              onPmdRateChange={setPmdRate}
-              initialDebrisCount={initialDebrisCount}
-              onInitialDebrisChange={setInitialDebrisCount}
-              launchCadence={launchCadence}
-              onLaunchCadenceChange={setLaunchCadence}
-              result={solarKessler}
-              dossier={missionDossier}
-            />
+            <Suspense fallback={<MissionSkeleton label={t.loadingWorkbench} minHeight={560} />}>
+              <SolarStormKesslerLab
+                t={t}
+                altitudeKm={altitudeKm}
+                onAltitudeChange={setAltitudeKm}
+                f107Sfu={f107Sfu}
+                onF107Change={setF107Sfu}
+                kpIndex={kpIndex}
+                onKpChange={setKpIndex}
+                ballisticCoeff={ballisticCoeff}
+                onBallisticCoeffChange={setBallisticCoeff}
+                pmdRate={pmdRate}
+                onPmdRateChange={setPmdRate}
+                initialDebrisCount={initialDebrisCount}
+                onInitialDebrisChange={setInitialDebrisCount}
+                launchCadence={launchCadence}
+                onLaunchCadenceChange={setLaunchCadence}
+                result={solarKessler}
+                dossier={missionDossier}
+              />
+            </Suspense>
+          )}
+
+          {activeTab === "LINK_BUDGET" && (
+            <Suspense fallback={<MissionSkeleton label={t.loadingWorkbench} minHeight={560} />}>
+              <LinkBudgetDiversityLab
+                t={t}
+                elevationDeg={elevationDeg}
+                onElevationChange={setElevationDeg}
+                carrierFreqGhz={carrierFreqGhz}
+                onCarrierFreqChange={setCarrierFreqGhz}
+                rainRateMmHr={rainRateMmHr}
+                onRainRateChange={setRainRateMmHr}
+                cloudCoverPct={cloudCoverPct}
+                onCloudCoverChange={setCloudCoverPct}
+                bandwidthMhz={bandwidthMhz}
+                onBandwidthChange={setBandwidthMhz}
+                siteDiversityActive={siteDiversityActive}
+                onToggleSiteDiversity={() => setSiteDiversityActive((v) => !v)}
+                result={linkBudget}
+              />
+            </Suspense>
           )}
         </section>
       </main>
 
-      {/* Secondary Analytical Telemetry Stage: Crisp SVG Charts */}
+      {/* Secondary Analytical Telemetry Stage: Lazy-Loaded Crisp SVG Charts */}
       <section className="analytics-grid" aria-label="Analytical Visualizations">
-        <LatencyComparisonChart
-          t={t}
-          config={constellationConfig}
-          activeRouting={routing}
-          onSelectPair={(o, d) => {
-            setOriginId(o);
-            setDestinationId(d);
-            setActiveTab("ROUTING");
-          }}
-        />
-        <BPlaneConjunctionPlot t={t} assessment={assessment} burnExecuted={burnExecuted} />
+        <Suspense fallback={<MissionSkeleton label={t.loadingAnalytics} minHeight={340} />}>
+          <LatencyComparisonChart
+            t={t}
+            config={constellationConfig}
+            activeRouting={routing}
+            onSelectPair={(o, d) => {
+              setOriginId(o);
+              setDestinationId(d);
+              setActiveTab("ROUTING");
+            }}
+          />
+        </Suspense>
+        <Suspense fallback={<MissionSkeleton label={t.loadingAnalytics} minHeight={340} />}>
+          <BPlaneConjunctionPlot t={t} assessment={assessment} burnExecuted={burnExecuted} />
+        </Suspense>
       </section>
 
       <footer className="footer-bar">

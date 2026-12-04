@@ -58,6 +58,39 @@ KESSLER_COLLISION_CROSS_SECTION_KM2: float = 1.6e-5
 KESSLER_MEAN_REL_VELOCITY_KM_S: float = 10.5
 KESSLER_SHELL_THICKNESS_KM: float = 100.0
 
+# v3.0 Ka-Band / ITU-R P.838-3 Rain Attenuation & ETSI EN 302 307-2 DVB-S2X Constants
+BOLTZMANN_DBW_K_HZ: float = -228.6
+C_VACUUM_M_S: float = 299792458.0
+RAIN_CEILING_HEIGHT_KM: float = 4.2
+RF_ROLLOFF_FACTOR: float = 0.10
+RF_MISC_LOSS_DB: float = 2.0
+
+# ITU-R P.838-3 Table 1 circular-polarization (freq_ghz, k, alpha)
+ITU_R_P838_TABLE: List[Tuple[float, float, float]] = [
+    (10.0, 0.0111, 1.245),
+    (14.0, 0.0338, 1.132),
+    (20.0, 0.0916, 1.057),
+    (28.0, 0.1964, 0.968),
+    (35.0, 0.3041, 0.916),
+    (45.0, 0.4675, 0.858),
+]
+
+# ETSI EN 302 307-2 DVB-S2X ACM MODCOD ladder: (name, req_es_n0_db, spectral_eff_bps_hz)
+DVBS2X_MODCOD_TABLE: List[Tuple[str, float, float]] = [
+    ("256APSK 3/4", 19.60, 5.90),
+    ("128APSK 3/4", 17.70, 5.16),
+    ("64APSK 4/5", 15.90, 4.70),
+    ("32APSK 3/4", 12.70, 3.70),
+    ("16APSK 3/4", 10.20, 2.96),
+    ("8PSK 3/4", 7.90, 2.22),
+    ("8PSK 3/5", 5.50, 1.78),
+    ("QPSK 3/4", 4.00, 1.48),
+    ("QPSK 1/2", 1.00, 0.99),
+    ("QPSK 1/4 VL-SNR", -2.35, 0.49),
+]
+
+LINK_ELEVATION_SWEEP_DEG: List[float] = [10.0, 15.0, 20.0, 25.0, 30.0, 35.0, 45.0, 55.0, 65.0, 75.0, 90.0]
+
 
 @dataclass(frozen=True)
 class GroundStation:
@@ -1295,4 +1328,329 @@ def simulate_solar_drag_and_kessler(
 
 
 def solar_drag_to_dict(result: SolarDragKesslerResult) -> Dict[str, Any]:
+    return asdict(result)
+
+
+# --- v3.0 Ka-Band vs 1550 nm Optical Feeder-Link Budget & ITU-R P.838 Site Diversity ---
+
+
+@dataclass(frozen=True)
+class LinkElevationPoint:
+    elevation_deg: float
+    slant_range_km: float
+    fspl_db: float
+    rain_fade_db: float
+    es_n0_margin_db: float
+    ka_throughput_mbps: float
+    ka_diversity_throughput_mbps: float
+    optical_throughput_mbps: float
+
+
+@dataclass(frozen=True)
+class LinkBudgetResult:
+    altitude_km: float
+    elevation_deg: float
+    carrier_freq_ghz: float
+    rain_rate_mm_hr: float
+    cloud_cover_pct: float
+    bandwidth_mhz: float
+    tx_eirp_dbw: float
+    rx_g_over_t_db_k: float
+    site_diversity_active: bool
+    diversity_backup_rain_mm_hr: float
+    diversity_backup_cloud_pct: float
+    effective_rain_mm_hr: float
+    effective_cloud_pct: float
+    slant_range_km: float
+    fspl_db: float
+    gaseous_loss_db: float
+    rain_specific_atten_db_km: float
+    rain_fade_db: float
+    total_rf_path_loss_db: float
+    c_n0_db_hz: float
+    es_n0_db: float
+    eb_n0_db: float
+    eb_n0_margin_db: float
+    active_modcod: str
+    spectral_efficiency_bps_hz: float
+    ka_throughput_mbps: float
+    primary_ka_throughput_mbps: float
+    diversity_ka_throughput_mbps: float
+    diversity_gain_mbps: float
+    optical_cloud_atten_db: float
+    optical_margin_db: float
+    optical_throughput_mbps: float
+    primary_optical_throughput_mbps: float
+    diversity_optical_throughput_mbps: float
+    recommended_bearer: str
+    link_status: str
+    elevation_curve: List[LinkElevationPoint]
+
+
+def compute_slant_range_km(altitude_km: float, elevation_deg: float) -> float:
+    """Exact spherical-Earth slant range from ground elevation angle [10, 90] deg."""
+    if altitude_km < 200.0 or altitude_km > 2000.0:
+        raise ValueError("altitude_km must be within [200, 2000] km")
+    if elevation_deg < 5.0 or elevation_deg > 90.0:
+        raise ValueError("elevation_deg must be within [5, 90] degrees")
+    el_rad = math.radians(elevation_deg)
+    sin_el = math.sin(el_rad)
+    return math.sqrt((R_EARTH * sin_el) ** 2 + 2.0 * R_EARTH * altitude_km + altitude_km ** 2) - R_EARTH * sin_el
+
+
+def compute_fspl_db(slant_range_km: float, carrier_freq_ghz: float) -> float:
+    """Exact Friis Free-Space Path Loss: 20*log10(4*pi*d*f / c)."""
+    if slant_range_km <= 0.0:
+        raise ValueError("slant_range_km must be positive")
+    if carrier_freq_ghz <= 0.0:
+        raise ValueError("carrier_freq_ghz must be positive")
+    d_m = slant_range_km * 1000.0
+    f_hz = carrier_freq_ghz * 1.0e9
+    return 20.0 * math.log10((4.0 * math.pi * d_m * f_hz) / C_VACUUM_M_S)
+
+
+def _interpolate_itur_p838_coeffs(carrier_freq_ghz: float) -> Tuple[float, float]:
+    """Interpolate ITU-R P.838-3 circular-polarization (k, alpha) across [10, 45] GHz."""
+    if carrier_freq_ghz <= ITU_R_P838_TABLE[0][0]:
+        return ITU_R_P838_TABLE[0][1], ITU_R_P838_TABLE[0][2]
+    if carrier_freq_ghz >= ITU_R_P838_TABLE[-1][0]:
+        return ITU_R_P838_TABLE[-1][1], ITU_R_P838_TABLE[-1][2]
+    for i in range(len(ITU_R_P838_TABLE) - 1):
+        f0, k0, a0 = ITU_R_P838_TABLE[i]
+        f1, k1, a1 = ITU_R_P838_TABLE[i + 1]
+        if f0 <= carrier_freq_ghz <= f1:
+            t = (carrier_freq_ghz - f0) / (f1 - f0)
+            # Log-linear interpolation for k, linear for alpha per ITU-R P.838 guidance
+            k = math.exp(math.log(k0) + t * (math.log(k1) - math.log(k0)))
+            alpha = a0 + t * (a1 - a0)
+            return k, alpha
+    return ITU_R_P838_TABLE[3][1], ITU_R_P838_TABLE[3][2]
+
+
+def compute_itur_rain_fade_db(
+    carrier_freq_ghz: float,
+    elevation_deg: float,
+    rain_rate_mm_hr: float,
+) -> Tuple[float, float]:
+    """Compute ITU-R P.838 specific rain attenuation (dB/km) and P.618 slant rain fade (dB)."""
+    if rain_rate_mm_hr < 0.0 or rain_rate_mm_hr > 150.0:
+        raise ValueError("rain_rate_mm_hr must be within [0, 150] mm/hr")
+    k, alpha = _interpolate_itur_p838_coeffs(carrier_freq_ghz)
+    if rain_rate_mm_hr <= 0.0:
+        return 0.0, 0.0
+    gamma_r = k * (rain_rate_mm_hr ** alpha)
+    el_rad = math.radians(elevation_deg)
+    sin_el = max(0.087, math.sin(el_rad))
+    cos_el = math.cos(el_rad)
+    l_slant = RAIN_CEILING_HEIGHT_KM / sin_el
+    # Convective storm cell horizontal reduction factor (higher R -> narrower convective core)
+    l_eff = l_slant / (1.0 + l_slant * cos_el * (0.035 + 0.0028 * rain_rate_mm_hr))
+    return gamma_r, gamma_r * l_eff
+
+
+def select_dvbs2x_modcod(es_n0_db: float) -> Tuple[str, float, float]:
+    """Select highest sustainable ETSI EN 302 307-2 DVB-S2X MODCOD.
+    Returns (modcod_name, spectral_efficiency_bps_hz, margin_db).
+    """
+    for name, req_db, eff in DVBS2X_MODCOD_TABLE:
+        if es_n0_db >= req_db:
+            return name, eff, es_n0_db - req_db
+    min_req = DVBS2X_MODCOD_TABLE[-1][1]
+    return "LINK_OUTAGE", 0.0, es_n0_db - min_req
+
+
+def _evaluate_single_site_rf_and_optical(
+    altitude_km: float,
+    elevation_deg: float,
+    carrier_freq_ghz: float,
+    rain_rate_mm_hr: float,
+    cloud_cover_pct: float,
+    bandwidth_mhz: float,
+    tx_eirp_dbw: float,
+    rx_g_over_t_db_k: float,
+) -> Dict[str, Any]:
+    slant_km = compute_slant_range_km(altitude_km, elevation_deg)
+    fspl = compute_fspl_db(slant_km, carrier_freq_ghz)
+    el_rad = math.radians(elevation_deg)
+    sin_el = max(0.087, math.sin(el_rad))
+    gas_loss = (0.18 + 0.009 * max(0.0, carrier_freq_ghz - 10.0)) / sin_el
+    gamma_r, rain_fade = compute_itur_rain_fade_db(carrier_freq_ghz, elevation_deg, rain_rate_mm_hr)
+    total_loss = fspl + gas_loss + rain_fade + RF_MISC_LOSS_DB
+
+    c_n0 = tx_eirp_dbw - total_loss + rx_g_over_t_db_k - BOLTZMANN_DBW_K_HZ
+    symbol_rate_msym_s = bandwidth_mhz / (1.0 + RF_ROLLOFF_FACTOR)
+    es_n0 = c_n0 - 10.0 * math.log10(symbol_rate_msym_s * 1.0e6)
+
+    modcod, eff, margin_db = select_dvbs2x_modcod(es_n0)
+    ka_mbps = symbol_rate_msym_s * eff
+    eb_n0 = es_n0 - 10.0 * math.log10(eff) if eff > 0.0 else es_n0
+
+    # Parallel 1550 nm Optical FSO Feeder Model (10 Gbps clear-sky DWDM vs cloud opacity)
+    cloud_atten_db = (0.025 * (cloud_cover_pct ** 1.65)) / sin_el if cloud_cover_pct > 0.0 else 0.0
+    range_penalty_db = 20.0 * math.log10(slant_km / 550.0)
+    opt_margin_db = 24.0 - range_penalty_db - cloud_atten_db - 0.12 * rain_rate_mm_hr
+    if opt_margin_db >= 12.0:
+        opt_mbps = 10000.0
+    elif opt_margin_db >= 7.0:
+        opt_mbps = 5000.0
+    elif opt_margin_db >= 3.0:
+        opt_mbps = 2500.0
+    elif opt_margin_db >= 0.0:
+        opt_mbps = 1000.0
+    else:
+        opt_mbps = 0.0
+
+    return {
+        "slant_km": slant_km,
+        "fspl": fspl,
+        "gas_loss": gas_loss,
+        "gamma_r": gamma_r,
+        "rain_fade": rain_fade,
+        "total_loss": total_loss,
+        "c_n0": c_n0,
+        "es_n0": es_n0,
+        "eb_n0": eb_n0,
+        "margin_db": margin_db,
+        "modcod": modcod,
+        "eff": eff,
+        "ka_mbps": ka_mbps,
+        "cloud_atten_db": cloud_atten_db,
+        "opt_margin_db": opt_margin_db,
+        "opt_mbps": opt_mbps,
+    }
+
+
+def compute_link_budget(
+    altitude_km: float = 550.0,
+    elevation_deg: float = 35.0,
+    carrier_freq_ghz: float = 28.0,
+    rain_rate_mm_hr: float = 25.0,
+    cloud_cover_pct: float = 35.0,
+    bandwidth_mhz: float = 500.0,
+    tx_eirp_dbw: float = 44.0,
+    rx_g_over_t_db_k: float = 24.0,
+    site_diversity_active: bool = False,
+    diversity_backup_rain_mm_hr: float = 1.5,
+    diversity_backup_cloud_pct: float = 10.0,
+) -> LinkBudgetResult:
+    """Compute Ka-Band vs 1550 nm Optical Feeder-Link Budget, ITU-R P.838 rain fade & Site Diversity."""
+    if altitude_km < 200.0 or altitude_km > 2000.0:
+        raise ValueError("altitude_km must be within [200, 2000] km")
+    if elevation_deg < 10.0 or elevation_deg > 90.0:
+        raise ValueError("elevation_deg must be within [10, 90] degrees")
+    if carrier_freq_ghz < 10.0 or carrier_freq_ghz > 45.0:
+        raise ValueError("carrier_freq_ghz must be within [10, 45] GHz")
+    if rain_rate_mm_hr < 0.0 or rain_rate_mm_hr > 80.0:
+        raise ValueError("rain_rate_mm_hr must be within [0, 80] mm/hr")
+    if cloud_cover_pct < 0.0 or cloud_cover_pct > 100.0:
+        raise ValueError("cloud_cover_pct must be within [0, 100] %")
+    if bandwidth_mhz < 50.0 or bandwidth_mhz > 2000.0:
+        raise ValueError("bandwidth_mhz must be within [50, 2000] MHz")
+    if diversity_backup_rain_mm_hr < 0.0 or diversity_backup_rain_mm_hr > 80.0:
+        raise ValueError("diversity_backup_rain_mm_hr must be within [0, 80] mm/hr")
+    if diversity_backup_cloud_pct < 0.0 or diversity_backup_cloud_pct > 100.0:
+        raise ValueError("diversity_backup_cloud_pct must be within [0, 100] %")
+
+    primary = _evaluate_single_site_rf_and_optical(
+        altitude_km,
+        elevation_deg,
+        carrier_freq_ghz,
+        rain_rate_mm_hr,
+        cloud_cover_pct,
+        bandwidth_mhz,
+        tx_eirp_dbw,
+        rx_g_over_t_db_k,
+    )
+    backup = _evaluate_single_site_rf_and_optical(
+        altitude_km,
+        elevation_deg,
+        carrier_freq_ghz,
+        diversity_backup_rain_mm_hr,
+        diversity_backup_cloud_pct,
+        bandwidth_mhz,
+        tx_eirp_dbw,
+        rx_g_over_t_db_k,
+    )
+
+    active = backup if site_diversity_active else primary
+    eff_rain = diversity_backup_rain_mm_hr if site_diversity_active else rain_rate_mm_hr
+    eff_cloud = diversity_backup_cloud_pct if site_diversity_active else cloud_cover_pct
+
+    if active["opt_mbps"] > active["ka_mbps"] and active["opt_margin_db"] >= 3.0:
+        recommended_bearer = "OPTICAL_1550NM"
+    elif active["ka_mbps"] > 0.0:
+        recommended_bearer = "KA_BAND_RF"
+    else:
+        recommended_bearer = "SITE_DIVERSITY_REQUIRED"
+
+    if active["ka_mbps"] >= 1400.0:
+        link_status = "NOMINAL_HIGH_CAPACITY"
+    elif active["ka_mbps"] > 0.0:
+        link_status = "DEGRADED_ACM_STEPDOWN"
+    else:
+        link_status = "RAIN_FADE_OUTAGE"
+
+    curve: List[LinkElevationPoint] = []
+    for el in LINK_ELEVATION_SWEEP_DEG:
+        p_el = _evaluate_single_site_rf_and_optical(
+            altitude_km, el, carrier_freq_ghz, rain_rate_mm_hr, cloud_cover_pct, bandwidth_mhz, tx_eirp_dbw, rx_g_over_t_db_k
+        )
+        b_el = _evaluate_single_site_rf_and_optical(
+            altitude_km, el, carrier_freq_ghz, diversity_backup_rain_mm_hr, diversity_backup_cloud_pct, bandwidth_mhz, tx_eirp_dbw, rx_g_over_t_db_k
+        )
+        curve.append(
+            LinkElevationPoint(
+                elevation_deg=el,
+                slant_range_km=round(p_el["slant_km"], 2),
+                fspl_db=round(p_el["fspl"], 2),
+                rain_fade_db=round(p_el["rain_fade"], 2),
+                es_n0_margin_db=round(p_el["margin_db"], 2),
+                ka_throughput_mbps=round(p_el["ka_mbps"], 1),
+                ka_diversity_throughput_mbps=round(b_el["ka_mbps"], 1),
+                optical_throughput_mbps=round(p_el["opt_mbps"], 1),
+            )
+        )
+
+    return LinkBudgetResult(
+        altitude_km=altitude_km,
+        elevation_deg=elevation_deg,
+        carrier_freq_ghz=carrier_freq_ghz,
+        rain_rate_mm_hr=rain_rate_mm_hr,
+        cloud_cover_pct=cloud_cover_pct,
+        bandwidth_mhz=bandwidth_mhz,
+        tx_eirp_dbw=tx_eirp_dbw,
+        rx_g_over_t_db_k=rx_g_over_t_db_k,
+        site_diversity_active=site_diversity_active,
+        diversity_backup_rain_mm_hr=diversity_backup_rain_mm_hr,
+        diversity_backup_cloud_pct=diversity_backup_cloud_pct,
+        effective_rain_mm_hr=eff_rain,
+        effective_cloud_pct=eff_cloud,
+        slant_range_km=round(active["slant_km"], 2),
+        fspl_db=round(active["fspl"], 2),
+        gaseous_loss_db=round(active["gas_loss"], 2),
+        rain_specific_atten_db_km=round(active["gamma_r"], 3),
+        rain_fade_db=round(active["rain_fade"], 2),
+        total_rf_path_loss_db=round(active["total_loss"], 2),
+        c_n0_db_hz=round(active["c_n0"], 2),
+        es_n0_db=round(active["es_n0"], 2),
+        eb_n0_db=round(active["eb_n0"], 2),
+        eb_n0_margin_db=round(active["margin_db"], 2),
+        active_modcod=active["modcod"],
+        spectral_efficiency_bps_hz=active["eff"],
+        ka_throughput_mbps=round(active["ka_mbps"], 1),
+        primary_ka_throughput_mbps=round(primary["ka_mbps"], 1),
+        diversity_ka_throughput_mbps=round(backup["ka_mbps"], 1),
+        diversity_gain_mbps=round(max(0.0, backup["ka_mbps"] - primary["ka_mbps"]), 1),
+        optical_cloud_atten_db=round(active["cloud_atten_db"], 2),
+        optical_margin_db=round(active["opt_margin_db"], 2),
+        optical_throughput_mbps=round(active["opt_mbps"], 1),
+        primary_optical_throughput_mbps=round(primary["opt_mbps"], 1),
+        diversity_optical_throughput_mbps=round(backup["opt_mbps"], 1),
+        recommended_bearer=recommended_bearer,
+        link_status=link_status,
+        elevation_curve=curve,
+    )
+
+
+def link_budget_to_dict(result: LinkBudgetResult) -> Dict[str, Any]:
     return asdict(result)

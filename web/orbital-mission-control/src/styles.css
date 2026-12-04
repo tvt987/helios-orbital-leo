@@ -264,11 +264,43 @@ body {
   }
 }
 
-/* 4-Tab Workbench Navigation Bar */
+/* 5-Tab Workbench Navigation Bar */
 .tab-bar {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 8px;
+}
+
+/* Lazy Suspense Mission Skeleton */
+.panel-skeleton {
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  background: linear-gradient(135deg, rgba(10, 16, 29, 0.96) 0%, rgba(6, 11, 22, 0.98) 100%);
+}
+
+.skeleton-pulse-ring {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 2px solid var(--hairline);
+  border-top-color: var(--ice);
+  animation: spin-orbit 0.9s linear infinite;
+}
+
+.skeleton-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+}
+
+@keyframes spin-orbit {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .tab-btn {
