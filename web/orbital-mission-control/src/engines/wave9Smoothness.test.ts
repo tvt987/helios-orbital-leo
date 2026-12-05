@@ -43,7 +43,7 @@ describe("Wave 11 AAA Field-Hardening & Smoothness Regression Guards", () => {
     expect(css).not.toContain("backdrop-blur");
     expect(css).toContain("@media (prefers-reduced-motion: reduce)");
     expect(css).toContain("content-visibility: auto");
-    expect(css).toContain("overscroll-behavior: contain");
+    expect(css).not.toContain("overscroll-behavior: contain");
     expect(css).toContain("cubic-bezier(0.22, 1, 0.36, 1)");
   });
 
