@@ -3,6 +3,7 @@ import {
   ConjunctionAvoidanceResult,
   ConstellationState,
   MissionRiskDossier,
+  formatCcsdsCdmXml,
   generateTleCatalog,
 } from "../engines/orbitalEngine";
 import { MissionCopy } from "../i18n";
@@ -35,9 +36,10 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
   dossier,
 }) => {
   const [planeFilter, setPlaneFilter] = useState<string>("ALL");
+  const [cdmFormat, setCdmFormat] = useState<"XML" | "JSON">("XML");
   const [copiedBanner, setCopiedBanner] = useState<string | null>(null);
 
-  const cdmPayload = useMemo(() => {
+  const cdmJsonPayload = useMemo(() => {
     return JSON.stringify(
       {
         ...assessment.ccsdsCdm,
@@ -55,12 +57,17 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
         },
       },
       null,
-      2
+      2,
     );
   }, [assessment, burnExecuted]);
 
-  const dossierPayload = useMemo(() => JSON.stringify(dossier, null, 2), [dossier]);
+  const cdmXmlPayload = useMemo(
+    () => formatCcsdsCdmXml(assessment, burnExecuted),
+    [assessment, burnExecuted],
+  );
 
+  const activeCdmText = cdmFormat === "XML" ? cdmXmlPayload : cdmJsonPayload;
+  const dossierPayload = useMemo(() => JSON.stringify(dossier, null, 2), [dossier]);
   const tleCatalog = useMemo(() => generateTleCatalog(constellation), [constellation]);
 
   const filteredTle = useMemo(() => {
@@ -71,7 +78,7 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
 
   const tleText = useMemo(
     () => filteredTle.map((e) => `${e.line0}\n${e.line1}\n${e.line2}`).join("\n"),
-    [filteredTle]
+    [filteredTle],
   );
 
   const handleCopy = async (label: string, text: string) => {
@@ -89,14 +96,14 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
       {copiedBanner && (
         <div
           className="status-pill nominal"
-          style={{ justifyContent: "center", padding: "8px 12px" }}
+          style={{ justifyContent: "center", padding: "7px 12px" }}
         >
           <span className="status-dot" />
           {copiedBanner}
         </div>
       )}
 
-      {/* Unified v2.0 Mission Risk Dossier Quick Export */}
+      {/* Unified Audit Dossier & A4 Flight Dynamics Brief Print */}
       <div className="panel">
         <div className="panel-header">
           <span className="panel-title">{t.dossierQuickExportTitle}</span>
@@ -108,33 +115,56 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
               type="button"
               className="action-btn secondary"
               style={{ flex: 1 }}
-              onClick={() => handleCopy("MISSION RISK DOSSIER", dossierPayload)}
+              onClick={() => handleCopy("DOSSIER", dossierPayload)}
             >
               {t.copyDossier}
             </button>
             <button
               type="button"
               className="action-btn"
-              style={{ flex: 1.3, padding: "9px 12px", fontSize: "11px" }}
+              style={{ flex: 1.2, padding: "9px 12px", fontSize: "11px" }}
               onClick={() =>
                 downloadTextFile(
-                  `helios-mission-risk-dossier-${Math.round(constellation.altitudeKm)}km.json`,
+                  `helios-fds-dossier-${Math.round(constellation.altitudeKm)}km.json`,
                   dossierPayload,
-                  "application/json"
+                  "application/json",
                 )
               }
             >
               {t.exportDossierBtn}
             </button>
+            <button
+              type="button"
+              className="action-btn secondary"
+              style={{ flex: 1 }}
+              onClick={() => window.print()}
+            >
+              {t.printBriefPdf}
+            </button>
           </div>
         </div>
       </div>
 
-      {/* CCSDS CDM Export Card */}
+      {/* CCSDS 508.0-B-1 CDM Export (XML + JSON) */}
       <div className="panel">
         <div className="panel-header">
           <span className="panel-title">{t.cdmCardTitle}</span>
-          <span className="panel-subtitle">{assessment.ccsdsCdm.MESSAGE_ID}</span>
+          <div className="hud-cam-group">
+            <button
+              type="button"
+              className={`hud-ctrl-btn ${cdmFormat === "XML" ? "active-gold" : ""}`}
+              onClick={() => setCdmFormat("XML")}
+            >
+              XML
+            </button>
+            <button
+              type="button"
+              className={`hud-ctrl-btn ${cdmFormat === "JSON" ? "active-gold" : ""}`}
+              onClick={() => setCdmFormat("JSON")}
+            >
+              JSON
+            </button>
+          </div>
         </div>
         <div className="panel-body">
           <div className="export-actions">
@@ -142,7 +172,7 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
               type="button"
               className="action-btn secondary"
               style={{ flex: 1 }}
-              onClick={() => handleCopy("CCSDS CDM JSON", cdmPayload)}
+              onClick={() => handleCopy(`CCSDS CDM ${cdmFormat}`, activeCdmText)}
             >
               {t.copyCdmJson}
             </button>
@@ -152,9 +182,23 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
               style={{ flex: 1 }}
               onClick={() =>
                 downloadTextFile(
+                  `${assessment.ccsdsCdm.MESSAGE_ID}.cdm.xml`,
+                  cdmXmlPayload,
+                  "application/xml",
+                )
+              }
+            >
+              {t.downloadCdmXml}
+            </button>
+            <button
+              type="button"
+              className="action-btn secondary"
+              style={{ flex: 1 }}
+              onClick={() =>
+                downloadTextFile(
                   `${assessment.ccsdsCdm.MESSAGE_ID}.cdm.json`,
-                  cdmPayload,
-                  "application/json"
+                  cdmJsonPayload,
+                  "application/json",
                 )
               }
             >
@@ -162,7 +206,7 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
             </button>
           </div>
           <pre className="code-pre" style={{ maxHeight: "230px" }}>
-            {cdmPayload}
+            {activeCdmText}
           </pre>
         </div>
       </div>
@@ -207,7 +251,7 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
                   type="button"
                   className="action-btn secondary"
                   style={{ flex: 1 }}
-                  onClick={() => handleCopy("NORAD TLE CATALOG", tleText)}
+                  onClick={() => handleCopy("NORAD TLE", tleText)}
                 >
                   {t.copyTle}
                 </button>
@@ -219,7 +263,7 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
                     downloadTextFile(
                       `helios-walker-${constellation.totalSats}-${constellation.numPlanes}.tle`,
                       tleText,
-                      "text/plain"
+                      "text/plain",
                     )
                   }
                 >
@@ -237,3 +281,5 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
     </div>
   );
 };
+
+export default TelemetryExportPanel;

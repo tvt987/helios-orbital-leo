@@ -14,14 +14,19 @@ from pydantic import BaseModel, Field
 from app.astrodynamics import (
     GM_EARTH,
     GROUND_STATIONS,
+    J2_EARTH,
     R_EARTH,
     assess_conjunction_and_avoidance,
+    compute_j2_secular_rates,
     compute_link_budget,
+    compute_optical_isl_link_budget,
     conjunction_to_dict,
     constellation_to_dict,
     generate_tle_catalog,
     generate_walker_delta_constellation,
+    j2_rates_to_dict,
     link_budget_to_dict,
+    optical_isl_to_dict,
     route_isl_vs_fiber,
     routing_to_dict,
     simulate_solar_drag_and_kessler,
@@ -58,6 +63,19 @@ class RoutingRequest(BaseModel):
     num_planes: int = Field(6, ge=2, le=24)
     phasing_factor: int = Field(1, ge=0, le=23)
     epoch_seconds: float = Field(0.0, ge=0.0)
+    excluded_sat_ids: Optional[List[str]] = Field(None, description="Severed satellite IDs excluded from ISL routing")
+
+
+class OpticalIslRequest(BaseModel):
+    range_km: float = Field(2200.0, gt=0.0, le=12000.0)
+    tx_power_w: float = Field(2.0, gt=0.0, le=100.0)
+    tx_aperture_m: float = Field(0.135, gt=0.01, le=2.0)
+    rx_aperture_m: float = Field(0.135, gt=0.01, le=2.0)
+    wavelength_nm: float = Field(1550.0, gt=500.0, le=3000.0)
+    bandwidth_ghz: float = Field(10.0, gt=0.1, le=200.0)
+    pointing_loss_db: float = Field(1.5, ge=0.0, le=20.0)
+    optics_efficiency: float = Field(0.72, gt=0.05, le=1.0)
+    noise_temp_k: float = Field(300.0, ge=10.0, le=2000.0)
 
 
 class ConjunctionAvoidanceRequest(BaseModel):
@@ -162,6 +180,7 @@ def compute_isl_vs_fiber(payload: RoutingRequest) -> Dict[str, Any]:
             num_planes=payload.num_planes,
             phasing_factor=payload.phasing_factor,
             epoch_seconds=payload.epoch_seconds,
+            excluded_sat_ids=payload.excluded_sat_ids,
         )
         return routing_to_dict(result)
     except ValueError as exc:
@@ -262,5 +281,41 @@ def evaluate_feeder_link_budget(payload: LinkBudgetRequest) -> Dict[str, Any]:
             diversity_backup_cloud_pct=payload.diversity_backup_cloud_pct,
         )
         return link_budget_to_dict(result)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/astrodynamics/j2")
+def get_j2_secular_rates(
+    altitude_km: float = Query(550.0, ge=200.0, le=2000.0),
+    inclination_deg: float = Query(53.0, ge=0.0, le=180.0),
+    eccentricity: float = Query(0.0, ge=0.0, lt=0.5),
+) -> Dict[str, Any]:
+    try:
+        rates = compute_j2_secular_rates(
+            altitude_km=altitude_km,
+            inclination_deg=inclination_deg,
+            eccentricity=eccentricity,
+        )
+        return {**j2_rates_to_dict(rates), "j2_constant": J2_EARTH}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/link/optical-isl")
+def evaluate_optical_isl_budget(payload: OpticalIslRequest) -> Dict[str, Any]:
+    try:
+        res = compute_optical_isl_link_budget(
+            range_km=payload.range_km,
+            tx_power_w=payload.tx_power_w,
+            tx_aperture_m=payload.tx_aperture_m,
+            rx_aperture_m=payload.rx_aperture_m,
+            wavelength_nm=payload.wavelength_nm,
+            bandwidth_ghz=payload.bandwidth_ghz,
+            pointing_loss_db=payload.pointing_loss_db,
+            optics_efficiency=payload.optics_efficiency,
+            noise_temp_k=payload.noise_temp_k,
+        )
+        return optical_isl_to_dict(res)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -5,6 +5,10 @@
 
 export const GM_EARTH = 398600.4418; // km^3 / s^2
 export const R_EARTH = 6371.0; // km
+export const R_EARTH_EQUATORIAL = 6378.137; // km (WGS84 equatorial radius for J2)
+export const J2_EARTH = 1.08262668e-3; // WGS84 zonal harmonic J2
+export const PLANCK_H_J_S = 6.62607015e-34; // J * s
+export const BOLTZMANN_K_J_K = 1.380649e-23; // J / K
 export const C_VACUUM_KM_S = 299792.458; // km / s
 export const FIBER_REFRACTIVE_INDEX = 1.47;
 export const FIBER_ROUTING_FACTOR = 1.25;
@@ -199,6 +203,7 @@ export interface ConstellationConfig {
   epochSeconds?: number;
   maneuveredSatId?: string | null;
   maneuverDeltaAltKm?: number;
+  excludedSatIds?: string[];
 }
 
 export interface ConstellationState {
@@ -715,6 +720,11 @@ export function routeIslVsFiber(
   const constellation = generateWalkerDeltaConstellation(config);
   const { satellites, numPlanes, epochSeconds } = constellation;
   const { adj } = buildIslGraph(satellites, numPlanes);
+  const excludedSet = new Set(config.excludedSatIds ?? []);
+  const excludedIndices = new Set<number>();
+  for (let i = 0; i < satellites.length; i++) {
+    if (excludedSet.has(satellites[i].satId)) excludedIndices.add(i);
+  }
 
   const originEci = latLonToEci(origin.latDeg, origin.lonDeg, 0.0, epochSeconds);
   const destEci = latLonToEci(dest.latDeg, dest.lonDeg, 0.0, epochSeconds);
@@ -726,11 +736,13 @@ export function routeIslVsFiber(
 
   const originSats = satellites
     .map((s, idx) => ({ d: euclideanDistance(originEci, s.eciKm), idx }))
+    .filter(({ idx }) => !excludedIndices.has(idx))
     .sort((a, b) => (a.d !== b.d ? a.d - b.d : a.idx - b.idx))
     .slice(0, 3);
 
   const destSats = satellites
     .map((s, idx) => ({ d: euclideanDistance(destEci, s.eciKm), idx }))
+    .filter(({ idx }) => !excludedIndices.has(idx))
     .sort((a, b) => (a.d !== b.d ? a.d - b.d : a.idx - b.idx))
     .slice(0, 3);
   const destMap = new Map<number, number>(destSats.map((item) => [item.idx, item.d]));
@@ -767,7 +779,7 @@ export function routeIslVsFiber(
       chosenPath = cur.path;
       break;
     }
-    if (bestCost.has(cur.node)) continue;
+    if (bestCost.has(cur.node) || excludedIndices.has(cur.node)) continue;
     bestCost.set(cur.node, cur.costMs);
 
     const dDown = destMap.get(cur.node);
@@ -779,7 +791,7 @@ export function routeIslVsFiber(
     const neighbors = adj.get(cur.node);
     if (neighbors) {
       for (const [v, edge] of neighbors.entries()) {
-        if (!bestCost.has(v)) {
+        if (!bestCost.has(v) && !excludedIndices.has(v)) {
           const hopMs = (edge.distanceKm / C_VACUUM_KM_S) * 1000.0 + LASER_HOP_PROCESSING_MS;
           pq.push({
             costMs: cur.costMs + hopMs,
@@ -2010,4 +2022,225 @@ export function buildMissionRiskDossier(
   }
 
   return dossier;
+}
+
+// --- v4.0 J2 Secular Perturbation, Optical ISL Shannon Link Budget & CCSDS CDM XML ---
+
+export interface J2SecularRates {
+  altitudeKm: number;
+  inclinationDeg: number;
+  eccentricity: number;
+  semiMajorAxisKm: number;
+  meanMotionRadS: number;
+  raanRateRadS: number;
+  raanRateDegDay: number;
+  argpRateRadS: number;
+  argpRateDegDay: number;
+  nodalPeriodS: number;
+  isSunSynchronous: boolean;
+}
+
+export interface OpticalIslParams {
+  rangeKm?: number;
+  txPowerW?: number;
+  txApertureM?: number;
+  rxApertureM?: number;
+  wavelengthNm?: number;
+  bandwidthGhz?: number;
+  pointingLossDb?: number;
+  opticsEfficiency?: number;
+  noiseTempK?: number;
+}
+
+export interface OpticalIslLinkBudget {
+  rangeKm: number;
+  wavelengthNm: number;
+  txPowerW: number;
+  txApertureM: number;
+  rxApertureM: number;
+  bandwidthGhz: number;
+  txGainDb: number;
+  rxGainDb: number;
+  fsplDb: number;
+  pointingLossDb: number;
+  opticsLossDb: number;
+  rxPowerDbw: number;
+  rxPowerDbm: number;
+  cN0DbHz: number;
+  snrDb: number;
+  shannonThroughputGbps: number;
+  linkMarginDb: number;
+}
+
+export function computeJ2SecularRates(
+  altitudeKm = 550.0,
+  inclinationDeg = 53.0,
+  eccentricity = 0.0
+): J2SecularRates {
+  if (altitudeKm < 200.0 || altitudeKm > 2000.0) {
+    throw new Error("altitudeKm must be within [200, 2000] km");
+  }
+  if (inclinationDeg < 0.0 || inclinationDeg > 180.0) {
+    throw new Error("inclinationDeg must be within [0, 180] degrees");
+  }
+  if (eccentricity < 0.0 || eccentricity >= 0.5) {
+    throw new Error("eccentricity must be within [0, 0.5)");
+  }
+
+  const a = R_EARTH + altitudeKm;
+  const p = a * (1.0 - eccentricity * eccentricity);
+  const n = Math.sqrt(GM_EARTH / (a * a * a));
+  const incRad = inclinationDeg * DEG2RAD;
+  const cosI = Math.cos(incRad);
+
+  const ratio = R_EARTH_EQUATORIAL / p;
+  const j2Factor = 1.5 * n * J2_EARTH * ratio * ratio;
+  const raanRateRadS = -j2Factor * cosI;
+  const argpRateRadS = 0.5 * j2Factor * (5.0 * cosI * cosI - 1.0);
+
+  const raanRateDegDay = raanRateRadS * RAD2DEG * SECONDS_PER_DAY;
+  const argpRateDegDay = argpRateRadS * RAD2DEG * SECONDS_PER_DAY;
+
+  const nBar =
+    n +
+    0.5 *
+      j2Factor *
+      Math.sqrt(1.0 - eccentricity * eccentricity) *
+      (3.0 * cosI * cosI - 1.0);
+  const nodalPeriodS = (2.0 * Math.PI) / nBar;
+  const isSunSynchronous = Math.abs(raanRateDegDay - 0.985647) <= 0.08;
+
+  return {
+    altitudeKm,
+    inclinationDeg,
+    eccentricity,
+    semiMajorAxisKm: a,
+    meanMotionRadS: n,
+    raanRateRadS,
+    raanRateDegDay: Number(raanRateDegDay.toFixed(6)),
+    argpRateRadS,
+    argpRateDegDay: Number(argpRateDegDay.toFixed(6)),
+    nodalPeriodS: Number(nodalPeriodS.toFixed(4)),
+    isSunSynchronous,
+  };
+}
+
+export function computeOpticalIslLinkBudget(
+  params: OpticalIslParams = {}
+): OpticalIslLinkBudget {
+  const rangeKm = params.rangeKm ?? 2200.0;
+  const txPowerW = params.txPowerW ?? 2.0;
+  const txApertureM = params.txApertureM ?? 0.135;
+  const rxApertureM = params.rxApertureM ?? 0.135;
+  const wavelengthNm = params.wavelengthNm ?? 1550.0;
+  const bandwidthGhz = params.bandwidthGhz ?? 10.0;
+  const pointingLossDb = params.pointingLossDb ?? 1.5;
+  const opticsEfficiency = params.opticsEfficiency ?? 0.72;
+  const noiseTempK = params.noiseTempK ?? 300.0;
+
+  if (rangeKm <= 0.0 || rangeKm > 12000.0) {
+    throw new Error("rangeKm must be within (0, 12000] km");
+  }
+  if (txPowerW <= 0.0 || txApertureM <= 0.0 || rxApertureM <= 0.0) {
+    throw new Error("txPowerW and apertures must be positive");
+  }
+  if (wavelengthNm <= 0.0 || bandwidthGhz <= 0.0) {
+    throw new Error("wavelengthNm and bandwidthGhz must be positive");
+  }
+  if (opticsEfficiency <= 0.0 || opticsEfficiency > 1.0) {
+    throw new Error("opticsEfficiency must be in (0, 1]");
+  }
+
+  const wlM = wavelengthNm * 1.0e-9;
+  const txGainDb = 10.0 * Math.log10(Math.pow((Math.PI * txApertureM) / wlM, 2));
+  const rxGainDb = 10.0 * Math.log10(Math.pow((Math.PI * rxApertureM) / wlM, 2));
+  const fsplDb = 20.0 * Math.log10((4.0 * Math.PI * rangeKm * 1000.0) / wlM);
+  const opticsLossDb = -10.0 * Math.log10(opticsEfficiency);
+  const txPowerDbw = 10.0 * Math.log10(txPowerW);
+
+  const rxPowerDbw = txPowerDbw + txGainDb + rxGainDb - fsplDb - pointingLossDb - opticsLossDb;
+  const rxPowerDbm = rxPowerDbw + 30.0;
+  const rxPowerW = Math.pow(10.0, rxPowerDbw / 10.0);
+
+  const nuHz = C_VACUUM_M_S / wlM;
+  const quantumEff = 0.85;
+  const n0WHz = (2.0 * PLANCK_H_J_S * nuHz) / quantumEff + BOLTZMANN_K_J_K * noiseTempK;
+  const cN0DbHz = 10.0 * Math.log10(rxPowerW / n0WHz);
+  const snrLinear = rxPowerW / (n0WHz * bandwidthGhz * 1.0e9);
+  const snrDb = 10.0 * Math.log10(snrLinear);
+  const shannonThroughputGbps = bandwidthGhz * Math.log2(1.0 + snrLinear);
+  const linkMarginDb = snrDb - 6.0;
+
+  return {
+    rangeKm,
+    wavelengthNm,
+    txPowerW,
+    txApertureM,
+    rxApertureM,
+    bandwidthGhz,
+    txGainDb: Number(txGainDb.toFixed(3)),
+    rxGainDb: Number(rxGainDb.toFixed(3)),
+    fsplDb: Number(fsplDb.toFixed(3)),
+    pointingLossDb: Number(pointingLossDb.toFixed(3)),
+    opticsLossDb: Number(opticsLossDb.toFixed(3)),
+    rxPowerDbw: Number(rxPowerDbw.toFixed(3)),
+    rxPowerDbm: Number(rxPowerDbm.toFixed(3)),
+    cN0DbHz: Number(cN0DbHz.toFixed(3)),
+    snrDb: Number(snrDb.toFixed(3)),
+    shannonThroughputGbps: Number(shannonThroughputGbps.toFixed(3)),
+    linkMarginDb: Number(linkMarginDb.toFixed(3)),
+  };
+}
+
+export function formatCcsdsCdmXml(
+  result: ConjunctionAvoidanceResult,
+  burnExecuted = false
+): string {
+  const cdm = result.ccsdsCdm;
+  const activePc = burnExecuted ? result.postBurnPc : result.preBurnPc;
+  const activeMissM = (burnExecuted ? result.postBurnMissKm : result.preBurnMissKm) * 1000.0;
+  const activeStatus = burnExecuted ? result.postBurnRiskLevel : result.preBurnRiskLevel;
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<cdm id="CCSDS_CDM_VERS" version="1.0">',
+    "  <header>",
+    `    <CREATION_DATE>${cdm.CREATION_DATE}</CREATION_DATE>`,
+    `    <ORIGINATOR>${cdm.ORIGINATOR}</ORIGINATOR>`,
+    `    <MESSAGE_ID>${cdm.MESSAGE_ID}</MESSAGE_ID>`,
+    "  </header>",
+    "  <body>",
+    "    <relativeMetadataData>",
+    `      <TCA>${cdm.TCA}</TCA>`,
+    `      <MISS_DISTANCE units="m">${activeMissM.toFixed(2)}</MISS_DISTANCE>`,
+    `      <RELATIVE_SPEED units="m/s">${(result.relativeVelocityKmS * 1000.0).toFixed(2)}</RELATIVE_SPEED>`,
+    `      <COLLISION_PROBABILITY>${activePc.toExponential(6)}</COLLISION_PROBABILITY>`,
+    `      <COLLISION_PROBABILITY_METHOD>${cdm.COLLISION_PROBABILITY_METHOD}</COLLISION_PROBABILITY_METHOD>`,
+    `      <SCREENING_VOLUME_SHAPE>${cdm.SCREENING_VOLUME_SHAPE}</SCREENING_VOLUME_SHAPE>`,
+    `      <COMMENT>RISK_STATUS=${activeStatus}; BURN_EXECUTED=${burnExecuted ? "TRUE" : "FALSE"}</COMMENT>`,
+    "    </relativeMetadataData>",
+    "    <segment>",
+    "      <metadata>",
+    "        <OBJECT>OBJECT1</OBJECT>",
+    `        <OBJECT_DESIGNATOR>${result.satId}</OBJECT_DESIGNATOR>`,
+    "        <OBJECT_TYPE>PAYLOAD</OBJECT_TYPE>",
+    "        <MANEUVERABLE>YES</MANEUVERABLE>",
+    "      </metadata>",
+    "      <data>",
+    "        <additionalParameters>",
+    `          <MASS units="kg">${result.wetMassKg.toFixed(2)}</MASS>`,
+    `          <HBR units="m">${result.hardBodyRadiusM.toFixed(2)}</HBR>`,
+    "        </additionalParameters>",
+    "      </data>",
+    "    </segment>",
+    "    <segment>",
+    "      <metadata>",
+    "        <OBJECT>OBJECT2</OBJECT>",
+    `        <OBJECT_DESIGNATOR>${result.debrisId}</OBJECT_DESIGNATOR>`,
+    "        <OBJECT_TYPE>DEBRIS</OBJECT_TYPE>",
+    "        <MANEUVERABLE>NO</MANEUVERABLE>",
+    "      </metadata>",
+    "    </segment>",
+    "  </body>",
+    "</cdm>",
+  ].join("\n");
 }

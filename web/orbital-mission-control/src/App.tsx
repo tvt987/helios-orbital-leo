@@ -1,53 +1,33 @@
-import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import {
-  STATION_LIST,
   assessConjunctionAndAvoidance,
   buildMissionRiskDossier,
+  computeJ2SecularRates,
   computeLinkBudget,
+  computeOpticalIslLinkBudget,
   generateWalkerDeltaConstellation,
   routeIslVsFiber,
   simulateSolarDragAndKessler,
 } from "./engines/orbitalEngine";
-import type { CameraMode } from "./components/OrbitalScene3D";
+import type { CameraMode, SunLightingMode } from "./components/OrbitalScene3D";
+import type { DeepLabKey } from "./components/OrbitalDeepWorkbench";
 import type { ThreatPreset } from "./components/ConjunctionLabPanel";
 import { COPY, Locale } from "./i18n";
 
-const OrbitalScene3D = lazy(() =>
-  import("./components/OrbitalScene3D").then((m) => ({ default: m.OrbitalScene3D }))
-);
-const ConjunctionLabPanel = lazy(() =>
-  import("./components/ConjunctionLabPanel").then((m) => ({ default: m.ConjunctionLabPanel }))
-);
-const TelemetryExportPanel = lazy(() =>
-  import("./components/TelemetryExportPanel").then((m) => ({ default: m.TelemetryExportPanel }))
-);
-const SolarStormKesslerLab = lazy(() =>
-  import("./components/SolarStormKesslerLab").then((m) => ({ default: m.SolarStormKesslerLab }))
-);
-const LinkBudgetDiversityLab = lazy(() =>
-  import("./components/LinkBudgetDiversityLab").then((m) => ({ default: m.LinkBudgetDiversityLab }))
-);
-const LatencyComparisonChart = lazy(() =>
-  import("./components/LatencyComparisonChart").then((m) => ({ default: m.LatencyComparisonChart }))
-);
-const BPlaneConjunctionPlot = lazy(() =>
-  import("./components/BPlaneConjunctionPlot").then((m) => ({ default: m.BPlaneConjunctionPlot }))
-);
+// Rule 5: Strictly 2 lazy bundles (`graphics-aaa` + single `workbench-deep`) -> <= 5 T=0 chunks total!
+const OrbitalScene3D = lazy(() => import("./components/OrbitalScene3D"));
+const OrbitalDeepWorkbench = lazy(() => import("./components/OrbitalDeepWorkbench"));
 
-type WorkbenchTab = "ROUTING" | "CONJUNCTION" | "TELEMETRY" | "SOLAR_STORM" | "LINK_BUDGET";
-
-const CORRIDOR_PRESETS: Array<{ label: string; origin: string; dest: string }> = [
-  { label: "NYC -> TYO", origin: "NYC", dest: "TYO" },
-  { label: "FRA -> SYD", origin: "FRA", dest: "SYD" },
-  { label: "SGN -> NYC", origin: "SGN", dest: "NYC" },
-  { label: "LON -> SIN", origin: "LON", dest: "SIN" },
-  { label: "NYC -> LON", origin: "NYC", dest: "LON" },
-  { label: "LON -> FRA", origin: "LON", dest: "FRA" },
+const QUICK_CORRIDORS: Array<{ label: string; origin: string; dest: string }> = [
+  { label: "NYC-TYO", origin: "NYC", dest: "TYO" },
+  { label: "FRA-SYD", origin: "FRA", dest: "SYD" },
+  { label: "SGN-NYC", origin: "SGN", dest: "NYC" },
+  { label: "LON-SIN", origin: "LON", dest: "SIN" },
 ];
 
-const MissionSkeleton: React.FC<{ label: string; minHeight?: number }> = ({
+const StageSkeleton: React.FC<{ label: string; minHeight?: number }> = ({
   label,
-  minHeight = 360,
+  minHeight = 600,
 }) => (
   <div className="panel panel-skeleton" style={{ minHeight: `${minHeight}px` }}>
     <div className="skeleton-pulse-ring" />
@@ -57,30 +37,30 @@ const MissionSkeleton: React.FC<{ label: string; minHeight?: number }> = ({
 
 export const App: React.FC = () => {
   const [locale, setLocale] = useState<Locale>("EN");
-  const [activeTab, setActiveTab] = useState<WorkbenchTab>("ROUTING");
+  const [activeLab, setActiveLab] = useState<DeepLabKey>("CONJUNCTION");
   const t = COPY[locale];
 
-  // Walker-Delta Constellation Parameters
+  // Walker-Delta Constellation Parameters (ZERO continuous setInterval setState per Rule 9!)
   const [altitudeKm, setAltitudeKm] = useState<number>(550);
   const [inclinationDeg, setInclinationDeg] = useState<number>(53);
   const [numPlanes, setNumPlanes] = useState<number>(6);
   const [satsPerPlane, setSatsPerPlane] = useState<number>(12);
-  const [epochSeconds, setEpochSeconds] = useState<number>(0);
-  const [timeWarp, setTimeWarp] = useState<number>(30);
 
-  // Optical ISL Routing Parameters
+  // Optical ISL Routing & Live 3D Node-Severing State
   const [originId, setOriginId] = useState<string>("NYC");
   const [destinationId, setDestinationId] = useState<string>("TYO");
+  const [severedSatIds, setSeveredSatIds] = useState<string[]>([]);
 
-  // 3D Viewport HUD State
-  const [cameraMode, setCameraMode] = useState<CameraMode>("ORBIT");
+  // 3D Viewport Camera & Lighting State (Hero default: Sculpted Spacecraft Rendezvous!)
+  const [cameraMode, setCameraMode] = useState<CameraMode>("RENDEZVOUS");
+  const [sunLightingMode, setSunLightingMode] = useState<SunLightingMode>("TERMINATOR");
   const [showIslMesh, setShowIslMesh] = useState<boolean>(true);
   const [showDebrisShell, setShowDebrisShell] = useState<boolean>(true);
+  const [paused, setPaused] = useState<boolean>(false);
   const [cameraResetTick, setCameraResetTick] = useState<number>(0);
   const [showShortcuts, setShowShortcuts] = useState<boolean>(false);
-  const lastActiveWarpRef = useRef<number>(30);
 
-  // Tab 02: Kessler Debris Conjunction & Burn Lab State
+  // Kessler Debris Conjunction & Hohmann Burn State
   const [targetSatId, setTargetSatId] = useState<string>("HEL-01-03");
   const [debrisId, setDebrisId] = useState<string>("COSMOS-1408-DEB-01");
   const [missRadialM, setMissRadialM] = useState<number>(60);
@@ -93,7 +73,7 @@ export const App: React.FC = () => {
   const [ispS, setIspS] = useState<number>(230);
   const [burnExecuted, setBurnExecuted] = useState<boolean>(false);
 
-  // Tab 04: Geomagnetic Solar Storm & 50-Yr Kessler Cascade Lab State
+  // Geomagnetic Solar Storm & 50-Yr Kessler Cascade State
   const [f107Sfu, setF107Sfu] = useState<number>(145);
   const [kpIndex, setKpIndex] = useState<number>(3.0);
   const [ballisticCoeff, setBallisticCoeff] = useState<number>(45);
@@ -101,7 +81,7 @@ export const App: React.FC = () => {
   const [initialDebrisCount, setInitialDebrisCount] = useState<number>(2400);
   const [launchCadence, setLaunchCadence] = useState<number>(120);
 
-  // Tab 05: Ka-Band vs 1550 nm Optical Feeder Link Budget & Site Diversity State
+  // Ka-Band vs 1550 nm Optical Feeder Link Budget State
   const [elevationDeg, setElevationDeg] = useState<number>(35);
   const [carrierFreqGhz, setCarrierFreqGhz] = useState<number>(28);
   const [rainRateMmHr, setRainRateMmHr] = useState<number>(25);
@@ -111,41 +91,9 @@ export const App: React.FC = () => {
 
   const totalSats = numPlanes * satsPerPlane;
 
+  // VIP Pro Keyboard Shortcuts (guarded against editable inputs)
   useEffect(() => {
-    if (timeWarp > 0) {
-      lastActiveWarpRef.current = timeWarp;
-    }
-    if (timeWarp === 0) return;
-    let lastTs = performance.now();
-    const onVisibility = () => {
-      lastTs = performance.now();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      const now = performance.now();
-      const dtSec = Math.min((now - lastTs) / 1000, 0.2);
-      lastTs = now;
-      setEpochSeconds((prev) => (prev + dtSec * timeWarp) % 86400);
-    }, 66);
-    return () => {
-      document.removeEventListener("visibilitychange", onVisibility);
-      window.clearInterval(timer);
-    };
-  }, [timeWarp]);
-
-  const togglePlayPause = () => {
-    setTimeWarp((prev) => (prev === 0 ? lastActiveWarpRef.current || 30 : 0));
-  };
-
-  useEffect(() => {
-    const TAB_ORDER: readonly WorkbenchTab[] = [
-      "ROUTING",
-      "CONJUNCTION",
-      "TELEMETRY",
-      "SOLAR_STORM",
-      "LINK_BUDGET",
-    ];
+    const CAM_ORDER: readonly CameraMode[] = ["RENDEZVOUS", "SHELL", "BPLANE", "AURORA"];
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
@@ -159,14 +107,14 @@ export const App: React.FC = () => {
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
 
-      if (e.key >= "1" && e.key <= "5") {
-        const nextTab = TAB_ORDER[Number(e.key) - 1];
-        if (nextTab) setActiveTab(nextTab);
+      if (e.key >= "1" && e.key <= "4") {
+        const nextCam = CAM_ORDER[Number(e.key) - 1];
+        if (nextCam) setCameraMode(nextCam);
       } else if (e.code === "Space" || e.key === " ") {
         e.preventDefault();
-        setTimeWarp((prev) => (prev === 0 ? lastActiveWarpRef.current || 30 : 0));
+        setPaused((p) => !p);
       } else if (e.key === "r" || e.key === "R") {
-        setCameraMode("ORBIT");
+        setCameraMode("RENDEZVOUS");
         setCameraResetTick((c) => c + 1);
       } else if (e.key === "l" || e.key === "L") {
         setLocale((prev) => (prev === "EN" ? "VI" : "EN"));
@@ -189,7 +137,7 @@ export const App: React.FC = () => {
         return targetSatId;
       }
     }
-    return "HEL-01-01";
+    return "HEL-01-03";
   }, [targetSatId, numPlanes, satsPerPlane]);
 
   const constellationConfig = useMemo(
@@ -199,30 +147,54 @@ export const App: React.FC = () => {
       totalSats,
       numPlanes,
       phasingFactor: 1,
-      epochSeconds,
+      epochSeconds: 0,
       maneuveredSatId: burnExecuted ? safeTargetSatId : null,
       maneuverDeltaAltKm: burnExecuted ? deltaAltitudeKm : 0,
+      excludedSatIds: severedSatIds,
     }),
     [
       altitudeKm,
       inclinationDeg,
       totalSats,
       numPlanes,
-      epochSeconds,
       burnExecuted,
       safeTargetSatId,
       deltaAltitudeKm,
-    ]
+      severedSatIds,
+    ],
   );
 
   const constellation = useMemo(
     () => generateWalkerDeltaConstellation(constellationConfig),
-    [constellationConfig]
+    [constellationConfig],
   );
 
-  const routing = useMemo(
-    () => routeIslVsFiber(originId, destinationId, constellationConfig),
-    [originId, destinationId, constellationConfig]
+  const j2Rates = useMemo(
+    () => computeJ2SecularRates(altitudeKm, inclinationDeg, 0.0),
+    [altitudeKm, inclinationDeg],
+  );
+
+  const routing = useMemo(() => {
+    try {
+      return routeIslVsFiber(originId, destinationId, constellationConfig);
+    } catch {
+      // Fallback if user severed too many nodes isolating the graph
+      return routeIslVsFiber(originId, destinationId, {
+        ...constellationConfig,
+        excludedSatIds: [],
+      });
+    }
+  }, [originId, destinationId, constellationConfig]);
+
+  const avgIslHopRangeKm = useMemo(() => {
+    const islHops = routing.hops.filter((h) => h.linkType === "ISL_INTRA" || h.linkType === "ISL_CROSS");
+    if (islHops.length === 0) return 2200;
+    return islHops.reduce((sum, h) => sum + h.distanceKm, 0) / islHops.length;
+  }, [routing]);
+
+  const opticalIslBudget = useMemo(
+    () => computeOpticalIslLinkBudget({ rangeKm: Math.max(400, Math.min(4800, avgIslHopRangeKm)) }),
+    [avgIslHopRangeKm],
   );
 
   const assessment = useMemo(
@@ -254,7 +226,7 @@ export const App: React.FC = () => {
       leadOrbits,
       wetMassKg,
       ispS,
-    ]
+    ],
   );
 
   const solarKessler = useMemo(
@@ -282,7 +254,7 @@ export const App: React.FC = () => {
       totalSats,
       pmdRate,
       launchCadence,
-    ]
+    ],
   );
 
   const linkBudget = useMemo(
@@ -304,7 +276,7 @@ export const App: React.FC = () => {
       cloudCoverPct,
       bandwidthMhz,
       siteDiversityActive,
-    ]
+    ],
   );
 
   const missionDossier = useMemo(
@@ -315,15 +287,25 @@ export const App: React.FC = () => {
         assessment,
         burnExecuted,
         solarKessler,
-        linkBudget
+        linkBudget,
       ),
-    [constellation, routing, assessment, burnExecuted, solarKessler, linkBudget]
+    [constellation, routing, assessment, burnExecuted, solarKessler, linkBudget],
   );
 
   const activeRisk = burnExecuted ? assessment.postBurnRiskLevel : assessment.preBurnRiskLevel;
   const activePc = burnExecuted ? assessment.postBurnPc : assessment.preBurnPc;
 
-  const applyThreatPreset = (preset: ThreatPreset) => {
+  const handleToggleEllipsoidBurn = () => {
+    setBurnExecuted((prev) => !prev);
+  };
+
+  const handleToggleSeverSat = (satId: string) => {
+    setSeveredSatIds((prev) =>
+      prev.includes(satId) ? prev.filter((id) => id !== satId) : [...prev.slice(-4), satId],
+    );
+  };
+
+  const handleApplyThreatPreset = (preset: ThreatPreset) => {
     setTargetSatId(preset.satId);
     setDebrisId(preset.debrisId);
     setMissRadialM(preset.missRadialM);
@@ -332,35 +314,23 @@ export const App: React.FC = () => {
     setRelativeVelocityKmS(preset.relativeVelocityKmS);
     setDeltaAltitudeKm(preset.deltaAltitudeKm);
     setBurnExecuted(false);
-    setCameraMode("CONJUNCTION");
+    setCameraMode("BPLANE");
   };
 
-  const handleExecuteAvoidanceBurn = () => {
-    setBurnExecuted(true);
-    setCameraMode("CONJUNCTION");
-  };
-
-  const handleResetConjunction = () => {
-    setBurnExecuted(false);
+  const handleJumpToLab = (lab: DeepLabKey) => {
+    setActiveLab(lab);
+    const el = document.getElementById("deep-fds-workbench");
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
   const handleOriginChange = (nextOrigin: string) => {
-    if (nextOrigin === destinationId) {
-      setDestinationId(originId);
-    }
+    if (nextOrigin === destinationId) setDestinationId(originId);
     setOriginId(nextOrigin);
   };
 
   const handleDestChange = (nextDest: string) => {
-    if (nextDest === originId) {
-      setOriginId(destinationId);
-    }
+    if (nextDest === originId) setOriginId(destinationId);
     setDestinationId(nextDest);
-  };
-
-  const handleSelectSatFrom3D = (satId: string) => {
-    setTargetSatId(satId);
-    setBurnExecuted(false);
   };
 
   const statusText = burnExecuted
@@ -373,149 +343,98 @@ export const App: React.FC = () => {
 
   return (
     <div className="app-shell">
-      {/* Top Mission Control Telemetry Header (2-Tier Balanced Architecture) */}
-      <header className="mission-header">
-        <div className="header-top-row">
-          <div className="brand-block">
-            <span className="brand-kicker">{t.brandKicker}</span>
-            <h1 className="brand-title">{t.brandTitle}</h1>
+      {/* Compact Single-Row <=52px Cryo-Space Masthead (No 4-KPI bloat above hero!) */}
+      <header className="fds-masthead">
+        <div className="masthead-brand">
+          <span className="brand-mark" aria-hidden="true" />
+          <div className="brand-stack">
+            <div className="brand-row">
+              <h1 className="brand-title">{t.brandTitle}</h1>
+              <span className="twin-badge">{t.twinModeBadge}</span>
+            </div>
             <span className="brand-sub">{t.brandSub}</span>
-          </div>
-
-          <div className="header-actions-right">
-            <div className="lang-toggle" role="group" aria-label="Language Toggle">
-              <button
-                type="button"
-                className={`lang-btn ${locale === "EN" ? "active" : ""}`}
-                onClick={() => setLocale("EN")}
-              >
-                EN
-              </button>
-              <button
-                type="button"
-                className={`lang-btn ${locale === "VI" ? "active" : ""}`}
-                onClick={() => setLocale("VI")}
-              >
-                VI
-              </button>
-            </div>
-
-            <div
-              className={`status-pill ${
-                activeRisk === "RED" ? "red" : activeRisk === "AMBER" ? "amber" : "nominal"
-              }`}
-            >
-              <span className="status-dot" />
-              {statusText}
-            </div>
-
-            <button
-              type="button"
-              data-testid="shortcuts-toggle-btn"
-              onClick={() => setShowShortcuts((s) => !s)}
-              aria-expanded={showShortcuts}
-              title={t.shortcutLegend}
-              className={`hud-btn ${showShortcuts ? "active" : ""}`}
-            >
-              ?
-            </button>
           </div>
         </div>
 
-        {/* Symmetrical 5-Column KPI Telemetry Strip */}
-        <div className="header-telemetry-grid">
-          <div className="kpi-chip">
-            <span className="kpi-chip-label">{t.kpiVelocity}</span>
-            <span className="kpi-chip-value ice">
-              {constellation.keplerian.orbitalVelocityKmS.toFixed(3)} KM/S
+        {/* Inline Hairline Telemetry Pills inside <=52px Masthead */}
+        <div className="masthead-telemetry" aria-label="Orbital Telemetry Summary">
+          <div className="mini-kpi">
+            <span className="mini-kpi-label">{t.kpiVelocity}</span>
+            <span className="mini-kpi-val gold">
+              {constellation.keplerian.orbitalVelocityKmS.toFixed(3)} km/s
             </span>
           </div>
-          <div className="kpi-chip">
-            <span className="kpi-chip-label">{t.kpiPeriod}</span>
-            <span className="kpi-chip-value">
-              {constellation.keplerian.orbitalPeriodMin.toFixed(2)} MIN
-            </span>
-          </div>
-          <div className="kpi-chip">
-            <span className="kpi-chip-label">
+          <div className="mini-kpi">
+            <span className="mini-kpi-label">
               {originId}-{destinationId} {t.kpiLaserRtt}
             </span>
-            <span className={`kpi-chip-value ${routing.leoBeatsFiber ? "emerald" : "gold"}`}>
-              {routing.leoRttMs.toFixed(1)} MS
+            <span className="mini-kpi-val mint">{routing.leoRttMs.toFixed(1)} ms</span>
+          </div>
+          <div className="mini-kpi">
+            <span className="mini-kpi-label">{t.kpiConjunctionPc}</span>
+            <span className={`mini-kpi-val ${activeRisk === "RED" ? "crimson" : "mint"}`}>
+              {activePc < 1e-12 ? "<1e-12" : activePc.toExponential(2)}
             </span>
           </div>
-          <div className="kpi-chip">
-            <span className="kpi-chip-label">{t.kpiConjunctionPc}</span>
-            <span
-              className={`kpi-chip-value ${
-                activeRisk === "RED" ? "coral" : activeRisk === "AMBER" ? "gold" : "emerald"
-              }`}
+          <div className="mini-kpi">
+            <span className="mini-kpi-label">{t.kpiSpaceWeather}</span>
+            <span className={`mini-kpi-val ${kpIndex >= 7 ? "crimson" : "ice"}`}>
+              {solarKessler.noaaStormScale.split("_")[0]} · Kp {kpIndex.toFixed(1)}
+            </span>
+          </div>
+        </div>
+
+        <div className="masthead-actions">
+          <div
+            className={`status-pill ${
+              activeRisk === "RED" ? "red" : activeRisk === "AMBER" ? "amber" : "nominal"
+            }`}
+          >
+            <span className="status-dot" />
+            {statusText}
+          </div>
+
+          <div className="lang-toggle" role="group" aria-label="Language">
+            <button
+              type="button"
+              className={`lang-btn ${locale === "EN" ? "active" : ""}`}
+              onClick={() => setLocale("EN")}
             >
-              {activePc < 1e-12 ? "< 1.0e-12" : activePc.toExponential(2)}
-            </span>
-          </div>
-          <div className="kpi-chip kpi-chip-wide-mobile">
-            <span className="kpi-chip-label">{t.kpiSpaceWeather}</span>
-            <span
-              className={`kpi-chip-value ${
-                linkBudget.kaThroughputMbps === 0
-                  ? "coral"
-                  : linkBudget.kaThroughputMbps >= 1400
-                    ? "emerald"
-                    : "gold"
-              }`}
+              EN
+            </button>
+            <button
+              type="button"
+              className={`lang-btn ${locale === "VI" ? "active" : ""}`}
+              onClick={() => setLocale("VI")}
             >
-              {solarKessler.noaaStormScale.split("_")[0]} ·{" "}
-              {linkBudget.kaThroughputMbps >= 1000
-                ? `${(linkBudget.kaThroughputMbps / 1000).toFixed(2)}G`
-                : `${linkBudget.kaThroughputMbps.toFixed(0)}M`}
-            </span>
+              VI
+            </button>
           </div>
+
+          <button
+            type="button"
+            className="hud-btn"
+            onClick={() => handleJumpToLab("EXPORT")}
+          >
+            {t.briefExportBtn}
+          </button>
+
+          <button
+            type="button"
+            data-testid="shortcuts-toggle-btn"
+            onClick={() => setShowShortcuts((s) => !s)}
+            aria-expanded={showShortcuts}
+            title={t.shortcutLegend}
+            className={`hud-btn ${showShortcuts ? "active" : ""}`}
+          >
+            ?
+          </button>
         </div>
       </header>
 
-      {/* 5 Workbench Navigation Tabs */}
-      <nav className="tab-bar tab-bar-5" aria-label="Mission Control Workbenches">
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === "ROUTING" ? "active" : ""}`}
-          onClick={() => setActiveTab("ROUTING")}
-        >
-          {t.tab01}
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === "CONJUNCTION" ? "active" : ""}`}
-          onClick={() => setActiveTab("CONJUNCTION")}
-        >
-          {t.tab02}
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === "TELEMETRY" ? "active" : ""}`}
-          onClick={() => setActiveTab("TELEMETRY")}
-        >
-          {t.tab03}
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === "SOLAR_STORM" ? "active" : ""}`}
-          onClick={() => setActiveTab("SOLAR_STORM")}
-        >
-          {t.tab04}
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === "LINK_BUDGET" ? "active" : ""}`}
-          onClick={() => setActiveTab("LINK_BUDGET")}
-        >
-          {t.tab05}
-        </button>
-      </nav>
-
-      {/* Main Split Mission Stage: Lazy-Loaded 3D Viewport + Active Workbench */}
-      <main className="stage-grid">
-        <Suspense fallback={<MissionSkeleton label={t.loadingScene} minHeight={640} />}>
+      {/* Above-the-Fold Archetype A2 Hero Spatial Mission Stage (>=70% Width x 640px Canvas + 360px Command Rail) */}
+      <main className="hero-stage-grid">
+        <Suspense fallback={<StageSkeleton label={t.loadingScene} minHeight={640} />}>
           <OrbitalScene3D
             t={t}
             constellation={constellation}
@@ -523,408 +442,350 @@ export const App: React.FC = () => {
             originId={originId}
             destinationId={destinationId}
             targetSatId={safeTargetSatId}
-            onSelectTargetSat={handleSelectSatFrom3D}
+            severedSatIds={severedSatIds}
+            onClickEllipsoidBurn={handleToggleEllipsoidBurn}
+            onClickShellSatellite={handleToggleSeverSat}
             conjunctionRisk={activeRisk}
             burnExecuted={burnExecuted}
+            preBurnPc={assessment.preBurnPc}
+            postBurnPc={assessment.postBurnPc}
+            deltaVMS={assessment.totalDeltaVMS}
             kpIndex={kpIndex}
             cameraMode={cameraMode}
             onCameraModeChange={setCameraMode}
+            sunLightingMode={sunLightingMode}
+            onSunLightingModeChange={setSunLightingMode}
             showIslMesh={showIslMesh}
             onToggleIslMesh={() => setShowIslMesh((v) => !v)}
             showDebrisShell={showDebrisShell}
             onToggleDebrisShell={() => setShowDebrisShell((v) => !v)}
-            timeWarp={timeWarp}
-            onTimeWarpChange={setTimeWarp}
+            paused={paused}
+            timeWarp={30}
+            onTogglePause={() => setPaused((p) => !p)}
             cameraResetTick={cameraResetTick}
-            onTogglePause={togglePlayPause}
           />
         </Suspense>
 
-        {/* Right Workbench Panel */}
-        <section aria-label="Active Mission Workbench">
-          {activeTab === "ROUTING" && (
-            <div className="panel">
-              <div className="panel-header">
-                <span className="panel-title">{t.tab01Header}</span>
-                <span className="panel-subtitle">
-                  {constellation.islLinks.length} {t.activeLaserLinks}
-                </span>
+        {/* Docked Cryo-Space FDS Command Rail (Zero Ellipsis EN/VI Verified!) */}
+        <aside className="fds-command-rail" aria-label={t.railTitle}>
+          <div className="rail-head">
+            <span className="rail-title">{t.railTitle}</span>
+            <span className="rail-badge mono">{safeTargetSatId}</span>
+          </div>
+
+          {/* 1. Conjunction & Hohmann CAM Control */}
+          <div className="rail-block">
+            <div className="rail-section-label">
+              <span>{t.railCamSection}</span>
+              <span className={burnExecuted ? "val-mint" : "val-crimson"}>
+                {burnExecuted ? "SAFE" : "Pc RED"}
+              </span>
+            </div>
+
+            <div className="rail-kv-grid">
+              <div className="rail-kv">
+                <span className="rail-kv-k">Δv HOHMANN</span>
+                <span className="rail-kv-v gold">{assessment.totalDeltaVMS.toFixed(3)} m/s</span>
               </div>
-              <div className="panel-body">
-                <div className="field">
-                  <div className="field-label">
-                    <span>{t.corridorPresets}</span>
-                    <span className="field-value">
-                      {originId} &lt;-&gt; {destinationId}
-                    </span>
-                  </div>
-                  <div className="preset-row">
-                    {CORRIDOR_PRESETS.map((p) => {
-                      const active = p.origin === originId && p.dest === destinationId;
-                      return (
-                        <button
-                          key={p.label}
-                          type="button"
-                          className={`preset-btn ${active ? "active" : ""}`}
-                          onClick={() => {
-                            setOriginId(p.origin);
-                            setDestinationId(p.dest);
-                          }}
-                        >
-                          {p.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="control-grid">
-                  <div className="field">
-                    <label className="field-label" htmlFor="origin-select">
-                      <span>{t.originGateway}</span>
-                      <span className="field-value">{originId}</span>
-                    </label>
-                    <select
-                      id="origin-select"
-                      className="select-input"
-                      value={originId}
-                      onChange={(e) => handleOriginChange(e.target.value)}
-                    >
-                      {STATION_LIST.map((st) => (
-                        <option key={st.id} value={st.id}>
-                          {st.id} — {st.name} ({st.country})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label className="field-label" htmlFor="dest-select">
-                      <span>{t.destGateway}</span>
-                      <span className="field-value">{destinationId}</span>
-                    </label>
-                    <select
-                      id="dest-select"
-                      className="select-input"
-                      value={destinationId}
-                      onChange={(e) => handleDestChange(e.target.value)}
-                    >
-                      {STATION_LIST.map((st) => (
-                        <option key={st.id} value={st.id}>
-                          {st.id} — {st.name} ({st.country})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="control-grid">
-                  <div className="field">
-                    <label className="field-label" htmlFor="alt-range">
-                      <span>{t.shellAltitude}</span>
-                      <span className="field-value">{altitudeKm} KM</span>
-                    </label>
-                    <input
-                      id="alt-range"
-                      type="range"
-                      className="range-input"
-                      min={400}
-                      max={1200}
-                      step={25}
-                      value={altitudeKm}
-                      onChange={(e) => setAltitudeKm(Number(e.target.value))}
-                    />
-                  </div>
-                  <div className="field">
-                    <label className="field-label" htmlFor="inc-range">
-                      <span>{t.inclination}</span>
-                      <span className="field-value">{inclinationDeg} DEG</span>
-                    </label>
-                    <input
-                      id="inc-range"
-                      type="range"
-                      className="range-input"
-                      min={35}
-                      max={98}
-                      step={1}
-                      value={inclinationDeg}
-                      onChange={(e) => setInclinationDeg(Number(e.target.value))}
-                    />
-                  </div>
-                </div>
-
-                <div className="control-grid">
-                  <div className="field">
-                    <label className="field-label" htmlFor="planes-select">
-                      <span>{t.orbitalPlanes}</span>
-                      <span className="field-value">
-                        {numPlanes} {t.planesUnit}
-                      </span>
-                    </label>
-                    <select
-                      id="planes-select"
-                      className="select-input"
-                      value={numPlanes}
-                      onChange={(e) => setNumPlanes(Number(e.target.value))}
-                    >
-                      {[4, 6, 8, 9].map((p) => (
-                        <option key={p} value={p}>
-                          {p} {t.planesUnit} ({p * satsPerPlane} {t.totalSatsUnit})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label className="field-label" htmlFor="slots-select">
-                      <span>{t.satsPerPlane}</span>
-                      <span className="field-value">
-                        {satsPerPlane} {t.perPlaneUnit}
-                      </span>
-                    </label>
-                    <select
-                      id="slots-select"
-                      className="select-input"
-                      value={satsPerPlane}
-                      onChange={(e) => setSatsPerPlane(Number(e.target.value))}
-                    >
-                      {[8, 12, 16].map((s) => (
-                        <option key={s} value={s}>
-                          {s} {t.perPlaneUnit} ({numPlanes * s} {t.totalSatsUnit})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="metric-grid">
-                  <div
-                    className={`metric-card ${
-                      routing.leoBeatsFiber ? "highlight-emerald" : "highlight-ice"
-                    }`}
-                  >
-                    <span className="metric-label">{t.leoIslRtt}</span>
-                    <span className={`metric-val ${routing.leoBeatsFiber ? "emerald" : "ice"}`}>
-                      {routing.leoRttMs.toFixed(2)} ms
-                    </span>
-                    <span className="metric-note">
-                      {Math.round(routing.leoTotalPathKm).toLocaleString()} km vacuum ·{" "}
-                      {routing.hopCount} sats
-                    </span>
-                  </div>
-                  <div className="metric-card">
-                    <span className="metric-label">{t.subseaFiberRtt}</span>
-                    <span className="metric-val gold">{routing.fiberRttMs.toFixed(2)} ms</span>
-                    <span className="metric-note">
-                      {Math.round(routing.subseaFiberKm).toLocaleString()} km fiber (n=1.47, 1.25x)
-                    </span>
-                  </div>
-                  <div className="metric-card">
-                    <span className="metric-label">{t.netLatencyAdvantage}</span>
-                    <span className={`metric-val ${routing.leoBeatsFiber ? "emerald" : "coral"}`}>
-                      {routing.leoBeatsFiber ? "-" : "+"}
-                      {Math.abs(routing.latencySavingsMs).toFixed(2)} ms
-                    </span>
-                    <span className="metric-note">
-                      {routing.leoBeatsFiber
-                        ? `${t.leoFasterBy} ${routing.speedupPct.toFixed(1)}%`
-                        : t.shortHaulFiber}
-                    </span>
-                  </div>
-                  <div className="metric-card">
-                    <span className="metric-label">{t.meshTopologyLos}</span>
-                    <span className="metric-val ice">
-                      {Math.round(constellation.keplerian.maxIslLosKm).toLocaleString()} km
-                    </span>
-                    <span className="metric-note">
-                      {constellation.connectedComponents === 1
-                        ? t.connectedSingleMesh
-                        : `${constellation.connectedComponents} ${t.partitionsUnit}`}
-                    </span>
-                  </div>
-                </div>
-
-                <div>
-                  <div className="field-label" style={{ marginBottom: "6px" }}>
-                    <span>{t.dijkstraTelemetryTitle}</span>
-                    <span className="field-value">
-                      {t.oneWayPrefix} {routing.leoOneWayMs.toFixed(2)} MS
-                    </span>
-                  </div>
-                  <div className="table-scroll-wrap">
-                    <table className="telemetry-table">
-                      <thead>
-                        <tr>
-                          <th>#</th>
-                          <th>{t.colSegment}</th>
-                          <th>{t.colMode}</th>
-                          <th>{t.colRange}</th>
-                          <th>{t.colOneWay}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {routing.hops.map((hop, idx) => (
-                          <tr key={`${hop.fromNode}-${hop.toNode}-${idx}`}>
-                            <td className="nowrap">{String(idx + 1).padStart(2, "0")}</td>
-                            <td className="nowrap">
-                              {hop.fromNode} -&gt; {hop.toNode}
-                            </td>
-                            <td className="nowrap">
-                              <span
-                                className={`tag ${
-                                  hop.linkType === "UPLINK" || hop.linkType === "DOWNLINK"
-                                    ? "uplink"
-                                    : hop.linkType === "ISL_INTRA"
-                                      ? "intra"
-                                      : "cross"
-                                }`}
-                              >
-                                {hop.linkType}
-                              </span>
-                            </td>
-                            <td className="nowrap">{hop.distanceKm.toFixed(1)}</td>
-                            <td className="nowrap">{hop.oneWayMs.toFixed(2)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
+              <div className="rail-kv">
+                <span className="rail-kv-k">Δm ({ispS}s)</span>
+                <span className="rail-kv-v mint">{assessment.propellantMassG.toFixed(1)} g</span>
               </div>
             </div>
-          )}
 
-          {activeTab === "CONJUNCTION" && (
-            <Suspense fallback={<MissionSkeleton label={t.loadingWorkbench} minHeight={560} />}>
-              <ConjunctionLabPanel
-                t={t}
-                constellation={constellation}
-                assessment={assessment}
-                safeTargetSatId={safeTargetSatId}
-                debrisId={debrisId}
-                missRadialM={missRadialM}
-                missIntrackM={missIntrackM}
-                deltaAltitudeKm={deltaAltitudeKm}
-                leadOrbits={leadOrbits}
-                wetMassKg={wetMassKg}
-                ispS={ispS}
-                burnExecuted={burnExecuted}
-                onApplyPreset={applyThreatPreset}
-                onTargetSatChange={(val) => {
-                  setTargetSatId(val);
-                  setBurnExecuted(false);
-                }}
-                onDebrisChange={(val) => {
-                  setDebrisId(val);
-                  setBurnExecuted(false);
-                }}
-                onMissRadialChange={(val) => {
-                  setMissRadialM(val);
-                  setBurnExecuted(false);
-                }}
-                onMissIntrackChange={(val) => {
-                  setMissIntrackM(val);
-                  setBurnExecuted(false);
-                }}
-                onDeltaAltitudeChange={setDeltaAltitudeKm}
-                onLeadOrbitsChange={setLeadOrbits}
-                onWetMassChange={setWetMassKg}
-                onIspChange={setIspS}
-                onExecuteBurn={handleExecuteAvoidanceBurn}
-                onResetConjunction={handleResetConjunction}
-              />
-            </Suspense>
-          )}
+            <div className="rail-btn-pair">
+              <button
+                type="button"
+                className={`rail-chip-btn ${ispS === 230 ? "active-gold" : ""}`}
+                onClick={() => setIspS(230)}
+              >
+                {t.railPropChem}
+              </button>
+              <button
+                type="button"
+                className={`rail-chip-btn ${ispS === 1600 ? "active-mint" : ""}`}
+                onClick={() => setIspS(1600)}
+              >
+                {t.railPropHall}
+              </button>
+            </div>
 
-          {activeTab === "TELEMETRY" && (
-            <Suspense fallback={<MissionSkeleton label={t.loadingWorkbench} minHeight={560} />}>
-              <TelemetryExportPanel
-                t={t}
-                constellation={constellation}
-                assessment={assessment}
-                burnExecuted={burnExecuted}
-                dossier={missionDossier}
-              />
-            </Suspense>
-          )}
+            <button
+              type="button"
+              data-testid="rail-cam-burn-btn"
+              className={`action-btn ${!burnExecuted ? "burn-armed" : ""}`}
+              onClick={handleToggleEllipsoidBurn}
+            >
+              {burnExecuted ? t.railResetBurn : t.railExecuteBurn}
+            </button>
+          </div>
 
-          {activeTab === "SOLAR_STORM" && (
-            <Suspense fallback={<MissionSkeleton label={t.loadingWorkbench} minHeight={560} />}>
-              <SolarStormKesslerLab
-                t={t}
-                altitudeKm={altitudeKm}
-                onAltitudeChange={setAltitudeKm}
-                f107Sfu={f107Sfu}
-                onF107Change={setF107Sfu}
-                kpIndex={kpIndex}
-                onKpChange={setKpIndex}
-                ballisticCoeff={ballisticCoeff}
-                onBallisticCoeffChange={setBallisticCoeff}
-                pmdRate={pmdRate}
-                onPmdRateChange={setPmdRate}
-                initialDebrisCount={initialDebrisCount}
-                onInitialDebrisChange={setInitialDebrisCount}
-                launchCadence={launchCadence}
-                onLaunchCadenceChange={setLaunchCadence}
-                result={solarKessler}
-                dossier={missionDossier}
-              />
-            </Suspense>
-          )}
+          {/* 2. Optical ISL Corridor & Live Reroute */}
+          <div className="rail-block">
+            <div className="rail-section-label">
+              <span>{t.railCorridorSection}</span>
+              <span className="val-mint">-{routing.latencySavingsMs.toFixed(1)} ms</span>
+            </div>
 
-          {activeTab === "LINK_BUDGET" && (
-            <Suspense fallback={<MissionSkeleton label={t.loadingWorkbench} minHeight={560} />}>
-              <LinkBudgetDiversityLab
-                t={t}
-                elevationDeg={elevationDeg}
-                onElevationChange={setElevationDeg}
-                carrierFreqGhz={carrierFreqGhz}
-                onCarrierFreqChange={setCarrierFreqGhz}
-                rainRateMmHr={rainRateMmHr}
-                onRainRateChange={setRainRateMmHr}
-                cloudCoverPct={cloudCoverPct}
-                onCloudCoverChange={setCloudCoverPct}
-                bandwidthMhz={bandwidthMhz}
-                onBandwidthChange={setBandwidthMhz}
-                siteDiversityActive={siteDiversityActive}
-                onToggleSiteDiversity={() => setSiteDiversityActive((v) => !v)}
-                result={linkBudget}
+            <div className="rail-corridor-grid">
+              {QUICK_CORRIDORS.map((c) => {
+                const isAct = c.origin === originId && c.dest === destinationId;
+                return (
+                  <button
+                    key={c.label}
+                    type="button"
+                    className={`rail-chip-btn ${isAct ? "active-mint" : ""}`}
+                    onClick={() => {
+                      setOriginId(c.origin);
+                      setDestinationId(c.dest);
+                    }}
+                  >
+                    {c.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="rail-kv-grid">
+              <div className="rail-kv">
+                <span className="rail-kv-k">{t.railIslShannon}</span>
+                <span className="rail-kv-v ice">
+                  {opticalIslBudget.shannonThroughputGbps.toFixed(1)} Gbps
+                </span>
+              </div>
+              <div className="rail-kv">
+                <span className="rail-kv-k">FIBER BASELINE</span>
+                <span className="rail-kv-v gold">{routing.fiberRttMs.toFixed(1)} ms</span>
+              </div>
+            </div>
+
+            {severedSatIds.length > 0 ? (
+              <button
+                type="button"
+                className="action-btn secondary"
+                onClick={() => setSeveredSatIds([])}
+              >
+                {t.railRestoreIsl} ({severedSatIds.length})
+              </button>
+            ) : (
+              <span className="rail-hint mono">{t.railSeverHint}</span>
+            )}
+          </div>
+
+          {/* 3. Shell Altitude, J2 Drift & Live Aurora Kp Storm */}
+          <div className="rail-block">
+            <div className="rail-section-label">
+              <span>{t.railWeatherSection}</span>
+              <span className="val-gold">J2 {j2Rates.raanRateDegDay.toFixed(2)}°/d</span>
+            </div>
+
+            <div className="field">
+              <label className="field-label" htmlFor="rail-alt-slider">
+                <span>{t.shellAltitude}</span>
+                <span className="field-value">{altitudeKm} KM</span>
+              </label>
+              <input
+                id="rail-alt-slider"
+                type="range"
+                className="range-input"
+                min={400}
+                max={1200}
+                step={25}
+                value={altitudeKm}
+                onChange={(e) => setAltitudeKm(Number(e.target.value))}
               />
-            </Suspense>
-          )}
-        </section>
+            </div>
+
+            <div className="field">
+              <label className="field-label" htmlFor="rail-kp-slider">
+                <span>{t.geomagKp}</span>
+                <span className="field-value">
+                  Kp {kpIndex.toFixed(1)} · {solarKessler.noaaStormScale.split("_")[0]}
+                </span>
+              </label>
+              <input
+                id="rail-kp-slider"
+                type="range"
+                className="range-input"
+                min={0}
+                max={9}
+                step={0.5}
+                value={kpIndex}
+                onChange={(e) => setKpIndex(Number(e.target.value))}
+              />
+            </div>
+
+            <div className="rail-btn-pair">
+              <button
+                type="button"
+                data-testid="rail-nominal-weather-btn"
+                className={`rail-chip-btn ${kpIndex <= 3.5 ? "active-mint" : ""}`}
+                onClick={() => {
+                  setKpIndex(3.0);
+                  setF107Sfu(145);
+                }}
+              >
+                {t.railNominalWeatherBtn}
+              </button>
+              <button
+                type="button"
+                data-testid="rail-g5-storm-btn"
+                className={`rail-chip-btn ${kpIndex >= 8.5 ? "active-crimson" : ""}`}
+                onClick={() => {
+                  setKpIndex(9.0);
+                  setF107Sfu(290);
+                  setCameraMode("AURORA");
+                }}
+              >
+                {t.railG5StormBtn}
+              </button>
+            </div>
+          </div>
+
+          {/* 4. Jump Directly to Coupled Deep FDS Workbench */}
+          <div className="rail-block rail-block-last">
+            <div className="rail-section-label">
+              <span>{t.railLabsSection}</span>
+              <span className="val-ice">5 MODULES</span>
+            </div>
+            <div className="rail-lab-grid">
+              <button
+                type="button"
+                className={`rail-chip-btn ${activeLab === "ISL" ? "active-gold" : ""}`}
+                onClick={() => handleJumpToLab("ISL")}
+              >
+                {t.labIsl}
+              </button>
+              <button
+                type="button"
+                className={`rail-chip-btn ${activeLab === "CONJUNCTION" ? "active-gold" : ""}`}
+                onClick={() => handleJumpToLab("CONJUNCTION")}
+              >
+                {t.labConjunction}
+              </button>
+              <button
+                type="button"
+                className={`rail-chip-btn ${activeLab === "STORM" ? "active-gold" : ""}`}
+                onClick={() => handleJumpToLab("STORM")}
+              >
+                {t.labStorm}
+              </button>
+              <button
+                type="button"
+                className={`rail-chip-btn ${activeLab === "LINK" ? "active-gold" : ""}`}
+                onClick={() => handleJumpToLab("LINK")}
+              >
+                {t.labLink}
+              </button>
+            </div>
+          </div>
+        </aside>
       </main>
 
-      {/* Secondary Analytical Telemetry Stage: Lazy-Loaded Crisp SVG Charts */}
-      <section className="analytics-grid cv-auto" aria-label="Analytical Visualizations">
-        <Suspense fallback={<MissionSkeleton label={t.loadingAnalytics} minHeight={340} />}>
-          <LatencyComparisonChart
-            t={t}
-            config={constellationConfig}
-            activeRouting={routing}
-            onSelectPair={(o, d) => {
-              setOriginId(o);
-              setDestinationId(d);
-              setActiveTab("ROUTING");
-            }}
-          />
-        </Suspense>
-        <Suspense fallback={<MissionSkeleton label={t.loadingAnalytics} minHeight={340} />}>
-          <BPlaneConjunctionPlot t={t} assessment={assessment} burnExecuted={burnExecuted} />
-        </Suspense>
-      </section>
+      {/* Single Lazy Below-the-Fold Deep Workbench Chunk (`workbench-deep`) */}
+      <Suspense fallback={<StageSkeleton label={t.loadingWorkbench} minHeight={480} />}>
+        <OrbitalDeepWorkbench
+          t={t}
+          activeLab={activeLab}
+          onSelectLab={setActiveLab}
+          constellationConfig={constellationConfig}
+          constellation={constellation}
+          j2Rates={j2Rates}
+          opticalIslBudget={opticalIslBudget}
+          routing={routing}
+          originId={originId}
+          destinationId={destinationId}
+          onOriginChange={handleOriginChange}
+          onDestChange={handleDestChange}
+          onSelectCorridor={(o, d) => {
+            setOriginId(o);
+            setDestinationId(d);
+          }}
+          altitudeKm={altitudeKm}
+          onAltitudeChange={setAltitudeKm}
+          inclinationDeg={inclinationDeg}
+          onInclinationChange={setInclinationDeg}
+          numPlanes={numPlanes}
+          onNumPlanesChange={setNumPlanes}
+          satsPerPlane={satsPerPlane}
+          onSatsPerPlaneChange={setSatsPerPlane}
+          assessment={assessment}
+          safeTargetSatId={safeTargetSatId}
+          debrisId={debrisId}
+          missRadialM={missRadialM}
+          missIntrackM={missIntrackM}
+          deltaAltitudeKm={deltaAltitudeKm}
+          leadOrbits={leadOrbits}
+          wetMassKg={wetMassKg}
+          ispS={ispS}
+          burnExecuted={burnExecuted}
+          onApplyThreatPreset={handleApplyThreatPreset}
+          onTargetSatChange={(val) => {
+            setTargetSatId(val);
+            setBurnExecuted(false);
+          }}
+          onDebrisChange={(val) => {
+            setDebrisId(val);
+            setBurnExecuted(false);
+          }}
+          onMissRadialChange={(val) => {
+            setMissRadialM(val);
+            setBurnExecuted(false);
+          }}
+          onMissIntrackChange={(val) => {
+            setMissIntrackM(val);
+            setBurnExecuted(false);
+          }}
+          onDeltaAltitudeChange={setDeltaAltitudeKm}
+          onLeadOrbitsChange={setLeadOrbits}
+          onWetMassChange={setWetMassKg}
+          onIspChange={setIspS}
+          onExecuteBurn={() => setBurnExecuted(true)}
+          onResetConjunction={() => setBurnExecuted(false)}
+          f107Sfu={f107Sfu}
+          onF107Change={setF107Sfu}
+          kpIndex={kpIndex}
+          onKpChange={setKpIndex}
+          ballisticCoeff={ballisticCoeff}
+          onBallisticCoeffChange={setBallisticCoeff}
+          pmdRate={pmdRate}
+          onPmdRateChange={setPmdRate}
+          initialDebrisCount={initialDebrisCount}
+          onInitialDebrisChange={setInitialDebrisCount}
+          launchCadence={launchCadence}
+          onLaunchCadenceChange={setLaunchCadence}
+          solarKessler={solarKessler}
+          elevationDeg={elevationDeg}
+          onElevationChange={setElevationDeg}
+          carrierFreqGhz={carrierFreqGhz}
+          onCarrierFreqChange={setCarrierFreqGhz}
+          rainRateMmHr={rainRateMmHr}
+          onRainRateChange={setRainRateMmHr}
+          cloudCoverPct={cloudCoverPct}
+          onCloudCoverChange={setCloudCoverPct}
+          bandwidthMhz={bandwidthMhz}
+          onBandwidthChange={setBandwidthMhz}
+          siteDiversityActive={siteDiversityActive}
+          onToggleSiteDiversity={() => setSiteDiversityActive((v) => !v)}
+          linkBudget={linkBudget}
+          missionDossier={missionDossier}
+        />
+      </Suspense>
 
       <footer className="footer-bar">
         <span>{t.footerSpecs}</span>
         <span>{t.footerArchitect}</span>
       </footer>
 
+      {/* On-Demand Keyboard Shortcut Popover (Zero backdrop-blur per Rule 11!) */}
       {showShortcuts && (
         <aside
           data-testid="shortcut-legend-pill"
           className="shortcut-popover"
           aria-label={t.shortcutTitle}
         >
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid var(--hairline)", paddingBottom: 6 }}>
-            <span style={{ fontWeight: 700, color: "var(--ice)", fontSize: 10 }}>{t.shortcutTitle}</span>
+          <div className="shortcut-head">
+            <span className="shortcut-title">{t.shortcutTitle}</span>
             <button
               type="button"
               onClick={() => setShowShortcuts(false)}
@@ -937,7 +798,7 @@ export const App: React.FC = () => {
           <div className="shortcut-grid">
             <div className="shortcut-row">
               <span>{t.shortcutTabs}</span>
-              <kbd className="shortcut-kbd">1-5</kbd>
+              <kbd className="shortcut-kbd">1-4</kbd>
             </div>
             <div className="shortcut-row">
               <span>{t.shortcutPlayPause}</span>
@@ -951,7 +812,7 @@ export const App: React.FC = () => {
               <span>{t.shortcutLang}</span>
               <kbd className="shortcut-kbd">L</kbd>
             </div>
-            <div className="shortcut-row" style={{ gridColumn: "1 / -1", borderTop: "1px solid var(--hairline)", paddingTop: 6 }}>
+            <div className="shortcut-row shortcut-row-full">
               <span>{t.shortcutLegend}</span>
               <kbd className="shortcut-kbd">?</kbd>
             </div>

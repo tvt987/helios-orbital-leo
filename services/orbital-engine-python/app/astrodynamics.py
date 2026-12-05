@@ -13,6 +13,10 @@ from typing import Any, Dict, List, Optional, Tuple
 # Fundamental WGS84 & Physical Constants
 GM_EARTH: float = 398600.4418          # km^3 / s^2
 R_EARTH: float = 6371.0                # km (mean volumetric Earth radius)
+R_EARTH_EQUATORIAL: float = 6378.137   # km (WGS84 equatorial radius for J2)
+J2_EARTH: float = 1.08262668e-3        # WGS84 zonal harmonic J2
+PLANCK_H_J_S: float = 6.62607015e-34   # J * s (exact SI Planck constant)
+BOLTZMANN_K_J_K: float = 1.380649e-23  # J / K (exact SI Boltzmann constant)
 C_VACUUM_KM_S: float = 299792.458      # km / s
 FIBER_REFRACTIVE_INDEX: float = 1.47   # SMF-28 silica optical fiber
 FIBER_ROUTING_FACTOR: float = 1.25     # Subsea cable path tortuosity vs great circle
@@ -566,6 +570,7 @@ def route_isl_vs_fiber(
     num_planes: int = 6,
     phasing_factor: int = 1,
     epoch_seconds: float = 0.0,
+    excluded_sat_ids: Optional[List[str]] = None,
 ) -> RoutingComparison:
     """Compute optimal Optical ISL Dijkstra path vs Subsea Optical Fiber baseline."""
     origin_key = origin_id.upper()
@@ -590,6 +595,8 @@ def route_isl_vs_fiber(
     )
     satellites = constellation.satellites
     adj, _, _ = build_isl_graph(satellites, num_planes)
+    excluded_set = set(excluded_sat_ids or [])
+    excluded_indices = {idx for idx, s in enumerate(satellites) if s.sat_id in excluded_set}
 
     origin_eci = latlon_to_eci(origin.lat_deg, origin.lon_deg, 0.0, epoch_seconds)
     dest_eci = latlon_to_eci(dest.lat_deg, dest.lon_deg, 0.0, epoch_seconds)
@@ -599,13 +606,21 @@ def route_isl_vs_fiber(
     fiber_speed_km_s = C_VACUUM_KM_S / FIBER_REFRACTIVE_INDEX
     fiber_rtt_ms = 2.0 * (subsea_fiber_km / fiber_speed_km_s) * 1000.0 + FIBER_TERMINAL_RTT_MS
 
-    # Multi-gateway access: connect ground station to top 3 nearest overhead satellites
+    # Multi-gateway access: connect ground station to top 3 nearest healthy overhead satellites
     origin_sats = sorted(
-        [(euclidean_distance(origin_eci, s.eci_km), idx) for idx, s in enumerate(satellites)],
+        [
+            (euclidean_distance(origin_eci, s.eci_km), idx)
+            for idx, s in enumerate(satellites)
+            if idx not in excluded_indices
+        ],
         key=lambda x: (x[0], x[1]),
     )[:3]
     dest_sats = sorted(
-        [(euclidean_distance(dest_eci, s.eci_km), idx) for idx, s in enumerate(satellites)],
+        [
+            (euclidean_distance(dest_eci, s.eci_km), idx)
+            for idx, s in enumerate(satellites)
+            if idx not in excluded_indices
+        ],
         key=lambda x: (x[0], x[1]),
     )[:3]
     dest_map = {idx: d for d, idx in dest_sats}
@@ -625,7 +640,7 @@ def route_isl_vs_fiber(
         if u == -2:
             chosen_path = path
             break
-        if u in best_cost:
+        if u in best_cost or u in excluded_indices:
             continue
         best_cost[u] = cost_ms
 
@@ -635,7 +650,7 @@ def route_isl_vs_fiber(
             heapq.heappush(pq, (cost_ms + down_ms, -2, path))
 
         for v, (edge_km, _) in adj[u].items():
-            if v not in best_cost:
+            if v not in best_cost and v not in excluded_indices:
                 hop_ms = (edge_km / C_VACUUM_KM_S) * 1000.0 + LASER_HOP_PROCESSING_MS
                 heapq.heappush(pq, (cost_ms + hop_ms, v, path + [v]))
 
@@ -1653,4 +1668,209 @@ def compute_link_budget(
 
 
 def link_budget_to_dict(result: LinkBudgetResult) -> Dict[str, Any]:
+    return asdict(result)
+
+
+# --- v4.0 J2 Secular Perturbation, Optical ISL Shannon Link Budget & CCSDS CDM XML ---
+
+
+@dataclass(frozen=True)
+class J2SecularRates:
+    altitude_km: float
+    inclination_deg: float
+    eccentricity: float
+    semi_major_axis_km: float
+    mean_motion_rad_s: float
+    raan_rate_rad_s: float
+    raan_rate_deg_day: float
+    argp_rate_rad_s: float
+    argp_rate_deg_day: float
+    nodal_period_s: float
+    is_sun_synchronous: bool
+
+
+@dataclass(frozen=True)
+class OpticalIslLinkBudget:
+    range_km: float
+    wavelength_nm: float
+    tx_power_w: float
+    tx_aperture_m: float
+    rx_aperture_m: float
+    bandwidth_ghz: float
+    tx_gain_db: float
+    rx_gain_db: float
+    fspl_db: float
+    pointing_loss_db: float
+    optics_loss_db: float
+    rx_power_dbw: float
+    rx_power_dbm: float
+    c_n0_db_hz: float
+    snr_db: float
+    shannon_throughput_gbps: float
+    link_margin_db: float
+
+
+def compute_j2_secular_rates(
+    altitude_km: float = 550.0,
+    inclination_deg: float = 53.0,
+    eccentricity: float = 0.0,
+) -> J2SecularRates:
+    """Exact WGS84 J2 oblateness secular nodal (RAAN) and apsidal (argp) precession rates."""
+    if altitude_km < 200.0 or altitude_km > 2000.0:
+        raise ValueError("altitude_km must be within [200, 2000] km")
+    if inclination_deg < 0.0 or inclination_deg > 180.0:
+        raise ValueError("inclination_deg must be within [0, 180] degrees")
+    if eccentricity < 0.0 or eccentricity >= 0.5:
+        raise ValueError("eccentricity must be within [0, 0.5)")
+
+    a = R_EARTH + altitude_km
+    p = a * (1.0 - eccentricity * eccentricity)
+    n = math.sqrt(GM_EARTH / (a ** 3))
+    inc_rad = math.radians(inclination_deg)
+    cos_i = math.cos(inc_rad)
+
+    j2_factor = 1.5 * n * J2_EARTH * ((R_EARTH_EQUATORIAL / p) ** 2)
+    raan_rate_rad_s = -j2_factor * cos_i
+    argp_rate_rad_s = 0.5 * j2_factor * (5.0 * cos_i * cos_i - 1.0)
+
+    raan_deg_day = math.degrees(raan_rate_rad_s) * SECONDS_PER_DAY
+    argp_deg_day = math.degrees(argp_rate_rad_s) * SECONDS_PER_DAY
+
+    n_bar = n + 0.5 * j2_factor * math.sqrt(1.0 - eccentricity * eccentricity) * (3.0 * cos_i * cos_i - 1.0)
+    nodal_period_s = (2.0 * math.pi) / n_bar
+    is_sso = abs(raan_deg_day - 0.985647) <= 0.08
+
+    return J2SecularRates(
+        altitude_km=altitude_km,
+        inclination_deg=inclination_deg,
+        eccentricity=eccentricity,
+        semi_major_axis_km=a,
+        mean_motion_rad_s=n,
+        raan_rate_rad_s=raan_rate_rad_s,
+        raan_rate_deg_day=round(raan_deg_day, 6),
+        argp_rate_rad_s=argp_rate_rad_s,
+        argp_rate_deg_day=round(argp_deg_day, 6),
+        nodal_period_s=round(nodal_period_s, 4),
+        is_sun_synchronous=is_sso,
+    )
+
+
+def compute_optical_isl_link_budget(
+    range_km: float = 2200.0,
+    tx_power_w: float = 2.0,
+    tx_aperture_m: float = 0.135,
+    rx_aperture_m: float = 0.135,
+    wavelength_nm: float = 1550.0,
+    bandwidth_ghz: float = 10.0,
+    pointing_loss_db: float = 1.5,
+    optics_efficiency: float = 0.72,
+    noise_temp_k: float = 300.0,
+) -> OpticalIslLinkBudget:
+    """Exact Friis 1550 nm Optical Inter-Satellite Link (ISL) C/N0 and Shannon-Hartley capacity."""
+    if range_km <= 0.0 or range_km > 12000.0:
+        raise ValueError("range_km must be within (0, 12000] km")
+    if tx_power_w <= 0.0 or tx_aperture_m <= 0.0 or rx_aperture_m <= 0.0:
+        raise ValueError("tx_power_w and apertures must be positive")
+    if wavelength_nm <= 0.0 or bandwidth_ghz <= 0.0:
+        raise ValueError("wavelength_nm and bandwidth_ghz must be positive")
+    if optics_efficiency <= 0.0 or optics_efficiency > 1.0:
+        raise ValueError("optics_efficiency must be in (0, 1]")
+
+    wl_m = wavelength_nm * 1.0e-9
+    tx_gain_db = 10.0 * math.log10(((math.pi * tx_aperture_m) / wl_m) ** 2)
+    rx_gain_db = 10.0 * math.log10(((math.pi * rx_aperture_m) / wl_m) ** 2)
+    fspl_db = 20.0 * math.log10((4.0 * math.pi * range_km * 1000.0) / wl_m)
+    optics_loss_db = -10.0 * math.log10(optics_efficiency)
+    tx_power_dbw = 10.0 * math.log10(tx_power_w)
+
+    rx_power_dbw = tx_power_dbw + tx_gain_db + rx_gain_db - fspl_db - pointing_loss_db - optics_loss_db
+    rx_power_dbm = rx_power_dbw + 30.0
+    rx_power_w = 10.0 ** (rx_power_dbw / 10.0)
+
+    nu_hz = C_VACUUM_M_S / wl_m
+    quantum_eff = 0.85
+    n0_w_hz = (2.0 * PLANCK_H_J_S * nu_hz) / quantum_eff + BOLTZMANN_K_J_K * noise_temp_k
+    c_n0_db_hz = 10.0 * math.log10(rx_power_w / n0_w_hz)
+    snr_linear = rx_power_w / (n0_w_hz * bandwidth_ghz * 1.0e9)
+    snr_db = 10.0 * math.log10(snr_linear)
+    shannon_gbps = bandwidth_ghz * math.log2(1.0 + snr_linear)
+    link_margin_db = snr_db - 6.0  # 6 dB coherent QPSK FEC lock threshold
+
+    return OpticalIslLinkBudget(
+        range_km=range_km,
+        wavelength_nm=wavelength_nm,
+        tx_power_w=tx_power_w,
+        tx_aperture_m=tx_aperture_m,
+        rx_aperture_m=rx_aperture_m,
+        bandwidth_ghz=bandwidth_ghz,
+        tx_gain_db=round(tx_gain_db, 3),
+        rx_gain_db=round(rx_gain_db, 3),
+        fspl_db=round(fspl_db, 3),
+        pointing_loss_db=round(pointing_loss_db, 3),
+        optics_loss_db=round(optics_loss_db, 3),
+        rx_power_dbw=round(rx_power_dbw, 3),
+        rx_power_dbm=round(rx_power_dbm, 3),
+        c_n0_db_hz=round(c_n0_db_hz, 3),
+        snr_db=round(snr_db, 3),
+        shannon_throughput_gbps=round(shannon_gbps, 3),
+        link_margin_db=round(link_margin_db, 3),
+    )
+
+
+def format_ccsds_cdm_xml(result: ConjunctionAvoidanceResult, burn_executed: bool = False) -> str:
+    """Serialize CCSDS 508.0-B-1 Conjunction Data Message to standards-compliant XML."""
+    cdm = result.ccsds_cdm
+    active_pc = result.post_burn_pc if burn_executed else result.pre_burn_pc
+    active_miss_m = (result.post_burn_miss_km if burn_executed else result.pre_burn_miss_km) * 1000.0
+    active_status = result.post_burn_risk_level if burn_executed else result.pre_burn_risk_level
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<cdm id="CCSDS_CDM_VERS" version="1.0">\n'
+        '  <header>\n'
+        f'    <CREATION_DATE>{cdm["CREATION_DATE"]}</CREATION_DATE>\n'
+        f'    <ORIGINATOR>{cdm["ORIGINATOR"]}</ORIGINATOR>\n'
+        f'    <MESSAGE_ID>{cdm["MESSAGE_ID"]}</MESSAGE_ID>\n'
+        '  </header>\n'
+        '  <body>\n'
+        '    <relativeMetadataData>\n'
+        f'      <TCA>{cdm["TCA"]}</TCA>\n'
+        f'      <MISS_DISTANCE units="m">{active_miss_m:.2f}</MISS_DISTANCE>\n'
+        f'      <RELATIVE_SPEED units="m/s">{result.relative_velocity_km_s * 1000.0:.2f}</RELATIVE_SPEED>\n'
+        f'      <COLLISION_PROBABILITY>{active_pc:.6e}</COLLISION_PROBABILITY>\n'
+        f'      <COLLISION_PROBABILITY_METHOD>{cdm["COLLISION_PROBABILITY_METHOD"]}</COLLISION_PROBABILITY_METHOD>\n'
+        f'      <SCREENING_VOLUME_SHAPE>{cdm["SCREENING_VOLUME_SHAPE"]}</SCREENING_VOLUME_SHAPE>\n'
+        f'      <COMMENT>RISK_STATUS={active_status}; BURN_EXECUTED={str(burn_executed).upper()}</COMMENT>\n'
+        '    </relativeMetadataData>\n'
+        '    <segment>\n'
+        '      <metadata>\n'
+        '        <OBJECT>OBJECT1</OBJECT>\n'
+        f'        <OBJECT_DESIGNATOR>{result.sat_id}</OBJECT_DESIGNATOR>\n'
+        '        <OBJECT_TYPE>PAYLOAD</OBJECT_TYPE>\n'
+        '        <MANEUVERABLE>YES</MANEUVERABLE>\n'
+        '      </metadata>\n'
+        '      <data>\n'
+        '        <additionalParameters>\n'
+        f'          <MASS units="kg">{result.wet_mass_kg:.2f}</MASS>\n'
+        f'          <HBR units="m">{result.hard_body_radius_m:.2f}</HBR>\n'
+        '        </additionalParameters>\n'
+        '      </data>\n'
+        '    </segment>\n'
+        '    <segment>\n'
+        '      <metadata>\n'
+        '        <OBJECT>OBJECT2</OBJECT>\n'
+        f'        <OBJECT_DESIGNATOR>{result.debris_id}</OBJECT_DESIGNATOR>\n'
+        '        <OBJECT_TYPE>DEBRIS</OBJECT_TYPE>\n'
+        '        <MANEUVERABLE>NO</MANEUVERABLE>\n'
+        '      </metadata>\n'
+        '    </segment>\n'
+        '  </body>\n'
+        '</cdm>'
+    )
+
+
+def j2_rates_to_dict(result: J2SecularRates) -> Dict[str, Any]:
+    return asdict(result)
+
+
+def optical_isl_to_dict(result: OpticalIslLinkBudget) -> Dict[str, Any]:
     return asdict(result)

@@ -1,0 +1,149 @@
+{
+  "version": "4.0.0",
+  "keplerian": {
+    "alt550": {
+      "semiMajorAxisKm": 6921.0,
+      "orbitalVelocityKmS": 7.588998,
+      "orbitalPeriodMin": 95.5021,
+      "revsPerDay": 15.0782,
+      "maxIslLosKm": 5165.656
+    },
+    "alt400": {
+      "semiMajorAxisKm": 6771.0,
+      "orbitalVelocityKmS": 7.672599,
+      "orbitalPeriodMin": 92.4143
+    }
+  },
+  "j2Secular": {
+    "leo550_53deg": {
+      "raanRateDegDay": -4.505417,
+      "argpRateDegDay": 3.035378,
+      "nodalPeriodS": 5729.7851,
+      "isSunSynchronous": false
+    },
+    "sso550_97_59deg": {
+      "raanRateDegDay": 0.988827,
+      "argpRateDegDay": -3.416672,
+      "nodalPeriodS": 5733.8742,
+      "isSunSynchronous": true
+    },
+    "critical63_435deg": {
+      "raanRateDegDay": -3.348012,
+      "argpRateDegDay": 0.0,
+      "isSunSynchronous": false
+    }
+  },
+  "walkerDelta": {
+    "shell550_72_6_1": {
+      "totalSats": 72,
+      "numPlanes": 6,
+      "islLinkCount": 160,
+      "connectedComponents": 1,
+      "debrisCount": 12
+    }
+  },
+  "islRouting": {
+    "nycToTyo": {
+      "leoRttMs": 92.062,
+      "fiberRttMs": 135.0258,
+      "hopCount": 4,
+      "leoBeatsFiber": true,
+      "satellitePath": [
+        "HEL-03-05",
+        "HEL-03-04",
+        "HEL-03-03",
+        "HEL-02-04"
+      ]
+    },
+    "nycToTyoSevered": {
+      "severedSatId": "HEL-03-04",
+      "leoRttMs": 105.5649,
+      "hopCount": 5,
+      "leoBeatsFiber": true,
+      "satellitePath": [
+        "HEL-03-05",
+        "HEL-04-03",
+        "HEL-04-02",
+        "HEL-02-05",
+        "HEL-02-04"
+      ]
+    },
+    "fraToSyd": {
+      "leoRttMs": 122.2783,
+      "fiberRttMs": 204.0551,
+      "leoBeatsFiber": true
+    },
+    "sgnToNyc": {
+      "leoRttMs": 121.0681,
+      "fiberRttMs": 177.1024,
+      "leoBeatsFiber": true
+    }
+  },
+  "conjunctionHohmann": {
+    "chemicalIsp230": {
+      "preBurnPc": 0.00762666785,
+      "preBurnRisk": "RED",
+      "postBurnPc": 0.0,
+      "postBurnRisk": "NOMINAL",
+      "deltaV1MS": 0.685169,
+      "deltaV2MS": 0.685107,
+      "totalDeltaVMS": 1.370276,
+      "propellantMassG": 157.9068,
+      "postBurnMissKm": 6.478
+    },
+    "hallIonIsp1600": {
+      "totalDeltaVMS": 1.370276,
+      "propellantMassG": 22.705
+    }
+  },
+  "opticalIslLinkBudget": {
+    "range2200km": {
+      "txGainDb": 108.743,
+      "fsplDb": 265.026,
+      "rxPowerDbm": -17.456,
+      "cN0DbHz": 137.691,
+      "snrDb": 37.691,
+      "shannonThroughputGbps": 125.209
+    },
+    "range4000km": {
+      "fsplDb": 270.219,
+      "cN0DbHz": 132.498,
+      "snrDb": 32.498,
+      "shannonThroughputGbps": 107.965
+    }
+  },
+  "kaBandFeederLink": {
+    "rain25Primary": {
+      "slantRangeKm": 891.53,
+      "fsplDb": 180.39,
+      "rainFadeDb": 19.9,
+      "cN0DbHz": 93.71,
+      "esN0Db": 7.13,
+      "activeModcod": "8PSK 3/5",
+      "kaThroughputMbps": 809.1
+    },
+    "monsoon65Diversity": {
+      "activeModcod": "256APSK 3/4",
+      "kaThroughputMbps": 2681.8,
+      "opticalThroughputMbps": 10000.0,
+      "linkStatus": "NOMINAL_HIGH_CAPACITY"
+    }
+  },
+  "solarDragKessler": {
+    "nominal550": {
+      "exosphericTempK": 933.4026,
+      "thermosphericDensityKgM3": 3.516035e-13,
+      "naturalDeorbitLifetimeYr": 4.8071,
+      "fcc5yrCompliant": true,
+      "debrisYear50Active": 485.6,
+      "debrisYear50Mitigated": 191.4,
+      "kesslerRegime": "SELF_CLEANING"
+    },
+    "g5Storm550": {
+      "noaaStormScale": "G5_EXTREME",
+      "altitudeDecayKmPerMonth": 16.9872,
+      "stationKeepingDvMSYear": 111.7608,
+      "naturalDeorbitLifetimeYr": 0.332
+    }
+  }
+}
