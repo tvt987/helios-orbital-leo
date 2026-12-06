@@ -1,4 +1,13 @@
-import React, { Suspense, lazy, startTransition, useDeferredValue, useEffect, useMemo, useState } from "react";
+import React, {
+  Suspense,
+  lazy,
+  startTransition,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   assessConjunctionAndAvoidance,
   buildMissionRiskDossier,
@@ -9,6 +18,8 @@ import {
   routeIslVsFiber,
   simulateSolarDragAndKessler,
 } from "./engines/orbitalEngine";
+import { OrbitalAudioFoleyEngine } from "./engines/orbitalAudioFoley";
+import type { TourStopId } from "./engines/orbitalGuidedTour";
 import type { CameraMode, OrbitalActivityPhase, SunLightingMode } from "./components/OrbitalScene3D";
 import type { DeepLabKey } from "./components/OrbitalDeepWorkbench";
 import type { ThreatPreset } from "./components/ConjunctionLabPanel";
@@ -65,6 +76,12 @@ export const App: React.FC = () => {
   const [activityPhase, setActivityPhase] = useState<OrbitalActivityPhase>("ORBIT_WATCH");
   const [activityAutoCycle, setActivityAutoCycle] = useState<boolean>(true);
 
+  // Wave 19 Opt-In Web Audio Mission Control Foley (muted by default!) & 4-Stop Guided Cinematic Tour
+  const [tourActive, setTourActive] = useState<boolean>(false);
+  const [tourStopId, setTourStopId] = useState<TourStopId>("FLIGHT_DESK");
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(false);
+  const audioFoleyRef = useRef<OrbitalAudioFoleyEngine | null>(null);
+
   // Kessler Debris Conjunction & Hohmann Burn State
   const [targetSatId, setTargetSatId] = useState<string>("HEL-01-03");
   const [debrisId, setDebrisId] = useState<string>("COSMOS-1408-DEB-01");
@@ -97,14 +114,41 @@ export const App: React.FC = () => {
 
   const defAltitudeKm = useDeferredValue(altitudeKm);
   const defInclinationDeg = useDeferredValue(inclinationDeg);
+  const defNumPlanes = useDeferredValue(numPlanes);
+  const defSatsPerPlane = useDeferredValue(satsPerPlane);
+  const defOriginId = useDeferredValue(originId);
+  const defDestinationId = useDeferredValue(destinationId);
+  const defSeveredSatIds = useDeferredValue(severedSatIds);
   const defKpIndex = useDeferredValue(kpIndex);
   const defF107Sfu = useDeferredValue(f107Sfu);
+  const defBallisticCoeff = useDeferredValue(ballisticCoeff);
+  const defPmdRate = useDeferredValue(pmdRate);
+  const defInitialDebrisCount = useDeferredValue(initialDebrisCount);
+  const defLaunchCadence = useDeferredValue(launchCadence);
   const defMissRadialM = useDeferredValue(missRadialM);
   const defMissIntrackM = useDeferredValue(missIntrackM);
   const defDeltaAltitudeKm = useDeferredValue(deltaAltitudeKm);
+  const defLeadOrbits = useDeferredValue(leadOrbits);
+  const defWetMassKg = useDeferredValue(wetMassKg);
+  const defIspS = useDeferredValue(ispS);
   const defRainRateMmHr = useDeferredValue(rainRateMmHr);
   const defCloudCoverPct = useDeferredValue(cloudCoverPct);
   const defElevationDeg = useDeferredValue(elevationDeg);
+  const defCarrierFreqGhz = useDeferredValue(carrierFreqGhz);
+  const defBandwidthMhz = useDeferredValue(bandwidthMhz);
+
+  useEffect(() => {
+    const foley = new OrbitalAudioFoleyEngine();
+    audioFoleyRef.current = foley;
+    return () => {
+      foley.dispose();
+      audioFoleyRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    audioFoleyRef.current?.setPaused(paused);
+  }, [paused]);
 
   useEffect(() => {
     window.dispatchEvent(
@@ -141,7 +185,7 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  const totalSats = numPlanes * satsPerPlane;
+  const totalSats = defNumPlanes * defSatsPerPlane;
 
   // VIP Pro Keyboard Shortcuts (guarded against editable inputs)
   useEffect(() => {
@@ -161,13 +205,31 @@ export const App: React.FC = () => {
 
       if (e.key >= "1" && e.key <= "4") {
         const nextCam = CAM_ORDER[Number(e.key) - 1];
-        if (nextCam) setCameraMode(nextCam);
+        if (nextCam) {
+          setTourActive(false);
+          setCameraMode(nextCam);
+        }
       } else if (e.code === "Space" || e.key === " ") {
         e.preventDefault();
         setPaused((p) => !p);
       } else if (e.key === "r" || e.key === "R") {
+        setTourActive(false);
         setCameraMode("RENDEZVOUS");
         setCameraResetTick((c) => c + 1);
+      } else if (e.key === "t" || e.key === "T") {
+        setTourActive((prev) => {
+          const next = !prev;
+          if (next) {
+            setTourStopId("FLIGHT_DESK");
+            audioFoleyRef.current?.triggerHandshakePing("tour");
+          }
+          return next;
+        });
+      } else if (e.key === "m" || e.key === "M") {
+        const foley = audioFoleyRef.current;
+        if (foley) {
+          setSoundEnabled(foley.toggle());
+        }
       } else if (e.key === "l" || e.key === "L") {
         setLocale((prev) => (prev === "EN" ? "VI" : "EN"));
       } else if (e.key === "?") {
@@ -185,34 +247,34 @@ export const App: React.FC = () => {
     if (pMatch) {
       const p = Number(pMatch[1]);
       const s = Number(pMatch[2]);
-      if (p >= 1 && p <= numPlanes && s >= 1 && s <= satsPerPlane) {
+      if (p >= 1 && p <= defNumPlanes && s >= 1 && s <= defSatsPerPlane) {
         return targetSatId;
       }
     }
     return "HEL-01-03";
-  }, [targetSatId, numPlanes, satsPerPlane]);
+  }, [targetSatId, defNumPlanes, defSatsPerPlane]);
 
   const constellationConfig = useMemo(
     () => ({
       altitudeKm: defAltitudeKm,
       inclinationDeg: defInclinationDeg,
       totalSats,
-      numPlanes,
+      numPlanes: defNumPlanes,
       phasingFactor: 1,
       epochSeconds: 0,
       maneuveredSatId: burnExecuted ? safeTargetSatId : null,
       maneuverDeltaAltKm: burnExecuted ? defDeltaAltitudeKm : 0,
-      excludedSatIds: severedSatIds,
+      excludedSatIds: defSeveredSatIds,
     }),
     [
       defAltitudeKm,
       defInclinationDeg,
       totalSats,
-      numPlanes,
+      defNumPlanes,
       burnExecuted,
       safeTargetSatId,
       defDeltaAltitudeKm,
-      severedSatIds,
+      defSeveredSatIds,
     ],
   );
 
@@ -228,15 +290,15 @@ export const App: React.FC = () => {
 
   const routing = useMemo(() => {
     try {
-      return routeIslVsFiber(originId, destinationId, constellationConfig);
+      return routeIslVsFiber(defOriginId, defDestinationId, constellationConfig);
     } catch {
       // Fallback if user severed too many nodes isolating the graph
-      return routeIslVsFiber(originId, destinationId, {
+      return routeIslVsFiber(defOriginId, defDestinationId, {
         ...constellationConfig,
         excludedSatIds: [],
       });
     }
-  }, [originId, destinationId, constellationConfig]);
+  }, [defOriginId, defDestinationId, constellationConfig]);
 
   const avgIslHopRangeKm = useMemo(() => {
     const islHops = routing.hops.filter((h) => h.linkType === "ISL_INTRA" || h.linkType === "ISL_CROSS");
@@ -262,9 +324,9 @@ export const App: React.FC = () => {
         sigmaIntrackM: 120.0,
         relativeVelocityKmS,
         deltaAltitudeKm: defDeltaAltitudeKm,
-        leadOrbits,
-        wetMassKg,
-        ispS,
+        leadOrbits: defLeadOrbits,
+        wetMassKg: defWetMassKg,
+        ispS: defIspS,
       }),
     [
       safeTargetSatId,
@@ -275,9 +337,9 @@ export const App: React.FC = () => {
       hardBodyRadiusM,
       relativeVelocityKmS,
       defDeltaAltitudeKm,
-      leadOrbits,
-      wetMassKg,
-      ispS,
+      defLeadOrbits,
+      defWetMassKg,
+      defIspS,
     ],
   );
 
@@ -287,25 +349,25 @@ export const App: React.FC = () => {
         altitudeKm: defAltitudeKm,
         f107Sfu: defF107Sfu,
         kpIndex: defKpIndex,
-        ballisticCoeffKgM2: ballisticCoeff,
-        wetMassKg,
-        ispS,
-        initialDebrisCount,
+        ballisticCoeffKgM2: defBallisticCoeff,
+        wetMassKg: defWetMassKg,
+        ispS: defIspS,
+        initialDebrisCount: defInitialDebrisCount,
         activeSatellites: totalSats,
-        postMissionDisposalRate: pmdRate,
-        launchCadencePerYear: launchCadence,
+        postMissionDisposalRate: defPmdRate,
+        launchCadencePerYear: defLaunchCadence,
       }),
     [
       defAltitudeKm,
       defF107Sfu,
       defKpIndex,
-      ballisticCoeff,
-      wetMassKg,
-      ispS,
-      initialDebrisCount,
+      defBallisticCoeff,
+      defWetMassKg,
+      defIspS,
+      defInitialDebrisCount,
       totalSats,
-      pmdRate,
-      launchCadence,
+      defPmdRate,
+      defLaunchCadence,
     ],
   );
 
@@ -314,19 +376,19 @@ export const App: React.FC = () => {
       computeLinkBudget({
         altitudeKm: defAltitudeKm,
         elevationDeg: defElevationDeg,
-        carrierFreqGhz,
+        carrierFreqGhz: defCarrierFreqGhz,
         rainRateMmHr: defRainRateMmHr,
         cloudCoverPct: defCloudCoverPct,
-        bandwidthMhz,
+        bandwidthMhz: defBandwidthMhz,
         siteDiversityActive,
       }),
     [
       defAltitudeKm,
       defElevationDeg,
-      carrierFreqGhz,
+      defCarrierFreqGhz,
       defRainRateMmHr,
       defCloudCoverPct,
-      bandwidthMhz,
+      defBandwidthMhz,
       siteDiversityActive,
     ],
   );
@@ -347,14 +409,85 @@ export const App: React.FC = () => {
   const activeRisk = burnExecuted ? assessment.postBurnRiskLevel : assessment.preBurnRiskLevel;
   const activePc = burnExecuted ? assessment.postBurnPc : assessment.preBurnPc;
 
+  useEffect(() => {
+    audioFoleyRef.current?.setConjunctionAlert(activeRisk === "RED" && !burnExecuted);
+  }, [activeRisk, burnExecuted]);
+
+  // Non-urgent orbital slider & constellation transitions wrapped in startTransition (<16ms INP!)
+  const handleAltitudeChange = (nextAlt: number) => {
+    startTransition(() => setAltitudeKm(nextAlt));
+  };
+
+  const handleInclinationChange = (nextInc: number) => {
+    startTransition(() => setInclinationDeg(nextInc));
+  };
+
+  const handleNumPlanesChange = (nextPlanes: number) => {
+    startTransition(() => setNumPlanes(nextPlanes));
+  };
+
+  const handleSatsPerPlaneChange = (nextSats: number) => {
+    startTransition(() => setSatsPerPlane(nextSats));
+  };
+
+  const handleKpChange = (nextKp: number) => {
+    startTransition(() => setKpIndex(nextKp));
+  };
+
+  const handleF107Change = (nextF107: number) => {
+    startTransition(() => setF107Sfu(nextF107));
+  };
+
+  const handleSelectCorridor = (nextOrigin: string, nextDest: string) => {
+    startTransition(() => {
+      setOriginId(nextOrigin);
+      setDestinationId(nextDest);
+    });
+    audioFoleyRef.current?.triggerHandshakePing("phase");
+  };
+
+  const handleCameraModeChange = (mode: CameraMode) => {
+    setTourActive(false);
+    setCameraMode(mode);
+  };
+
+  const handleToggleTour = () => {
+    setTourActive((prev) => {
+      const next = !prev;
+      if (next) {
+        setTourStopId("FLIGHT_DESK");
+        audioFoleyRef.current?.triggerHandshakePing("tour");
+      }
+      return next;
+    });
+  };
+
+  const handleTourStopAdvance = (stopId: TourStopId) => {
+    setTourStopId(stopId);
+    audioFoleyRef.current?.triggerHandshakePing("tour");
+  };
+
+  const handleTourInterrupt = () => {
+    setTourActive(false);
+  };
+
+  const handleToggleSound = () => {
+    const foley = audioFoleyRef.current;
+    if (!foley) return;
+    setSoundEnabled(foley.toggle());
+  };
+
   const handleToggleEllipsoidBurn = () => {
     setBurnExecuted((prev) => !prev);
+    audioFoleyRef.current?.triggerHandshakePing("burn");
   };
 
   const handleSelectActivityPhase = (phase: OrbitalActivityPhase) => {
     setActivityPhase(phase);
     setActivityAutoCycle(false);
+    setTourActive(false);
     setCameraMode((prev) => (prev === "SHELL" || prev === "AURORA" ? "RENDEZVOUS" : prev));
+    audioFoleyRef.current?.triggerHandshakePing(phase === "DEBRIS_BURN" ? "burn" : "phase");
   };
 
   const handleToggleActivityAutoCycle = () => {
@@ -363,40 +496,52 @@ export const App: React.FC = () => {
 
   const handleActivityAutoAdvance = (phase: OrbitalActivityPhase) => {
     setActivityPhase(phase);
+    audioFoleyRef.current?.triggerHandshakePing(phase === "DEBRIS_BURN" ? "burn" : "phase");
   };
 
   const handleToggleSeverSat = (satId: string) => {
-    setSeveredSatIds((prev) =>
-      prev.includes(satId) ? prev.filter((id) => id !== satId) : [...prev.slice(-4), satId],
-    );
+    startTransition(() => {
+      setSeveredSatIds((prev) =>
+        prev.includes(satId) ? prev.filter((id) => id !== satId) : [...prev.slice(-4), satId],
+      );
+    });
+    audioFoleyRef.current?.triggerHandshakePing("conjunction");
   };
 
   const handleApplyThreatPreset = (preset: ThreatPreset) => {
-    setTargetSatId(preset.satId);
-    setDebrisId(preset.debrisId);
-    setMissRadialM(preset.missRadialM);
-    setMissIntrackM(preset.missIntrackM);
-    setHardBodyRadiusM(preset.hardBodyRadiusM);
-    setRelativeVelocityKmS(preset.relativeVelocityKmS);
-    setDeltaAltitudeKm(preset.deltaAltitudeKm);
-    setBurnExecuted(false);
-    setCameraMode("BPLANE");
+    setTourActive(false);
+    startTransition(() => {
+      setTargetSatId(preset.satId);
+      setDebrisId(preset.debrisId);
+      setMissRadialM(preset.missRadialM);
+      setMissIntrackM(preset.missIntrackM);
+      setHardBodyRadiusM(preset.hardBodyRadiusM);
+      setRelativeVelocityKmS(preset.relativeVelocityKmS);
+      setDeltaAltitudeKm(preset.deltaAltitudeKm);
+      setBurnExecuted(false);
+      setCameraMode("BPLANE");
+    });
+    audioFoleyRef.current?.triggerHandshakePing("conjunction");
   };
 
   const handleJumpToLab = (lab: DeepLabKey) => {
-    setActiveLab(lab);
+    startTransition(() => setActiveLab(lab));
     const el = document.getElementById("deep-fds-workbench");
     if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
   const handleOriginChange = (nextOrigin: string) => {
-    if (nextOrigin === destinationId) setDestinationId(originId);
-    setOriginId(nextOrigin);
+    startTransition(() => {
+      if (nextOrigin === destinationId) setDestinationId(originId);
+      setOriginId(nextOrigin);
+    });
   };
 
   const handleDestChange = (nextDest: string) => {
-    if (nextDest === originId) setOriginId(destinationId);
-    setDestinationId(nextDest);
+    startTransition(() => {
+      if (nextDest === originId) setOriginId(destinationId);
+      setDestinationId(nextDest);
+    });
   };
 
   const statusText = burnExecuted
@@ -555,7 +700,7 @@ export const App: React.FC = () => {
             deltaVMS={assessment.totalDeltaVMS}
             kpIndex={kpIndex}
             cameraMode={cameraMode}
-            onCameraModeChange={setCameraMode}
+            onCameraModeChange={handleCameraModeChange}
             sunLightingMode={sunLightingMode}
             onSunLightingModeChange={setSunLightingMode}
             showIslMesh={showIslMesh}
@@ -571,6 +716,13 @@ export const App: React.FC = () => {
             onSelectActivityPhase={handleSelectActivityPhase}
             onToggleActivityAutoCycle={handleToggleActivityAutoCycle}
             onActivityAutoAdvance={handleActivityAutoAdvance}
+            tourActive={tourActive}
+            tourStopId={tourStopId}
+            onToggleTour={handleToggleTour}
+            onTourStopAdvance={handleTourStopAdvance}
+            onTourInterrupt={handleTourInterrupt}
+            soundEnabled={soundEnabled}
+            onToggleSound={handleToggleSound}
           />
         </Suspense>
 
@@ -643,10 +795,7 @@ export const App: React.FC = () => {
                     key={c.label}
                     type="button"
                     className={`rail-chip-btn ${isAct ? "active-mint" : ""}`}
-                    onClick={() => {
-                      setOriginId(c.origin);
-                      setDestinationId(c.dest);
-                    }}
+                    onClick={() => handleSelectCorridor(c.origin, c.dest)}
                   >
                     {c.label}
                   </button>
@@ -671,7 +820,7 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 className="action-btn secondary"
-                onClick={() => setSeveredSatIds([])}
+                onClick={() => startTransition(() => setSeveredSatIds([]))}
               >
                 {t.railRestoreIsl} ({severedSatIds.length})
               </button>
@@ -700,7 +849,7 @@ export const App: React.FC = () => {
                 max={1200}
                 step={25}
                 value={altitudeKm}
-                onChange={(e) => setAltitudeKm(Number(e.target.value))}
+                onChange={(e) => handleAltitudeChange(Number(e.target.value))}
               />
             </div>
 
@@ -719,7 +868,7 @@ export const App: React.FC = () => {
                 max={9}
                 step={0.5}
                 value={kpIndex}
-                onChange={(e) => setKpIndex(Number(e.target.value))}
+                onChange={(e) => handleKpChange(Number(e.target.value))}
               />
             </div>
 
@@ -729,8 +878,10 @@ export const App: React.FC = () => {
                 data-testid="rail-nominal-weather-btn"
                 className={`rail-chip-btn ${kpIndex <= 3.5 ? "active-mint" : ""}`}
                 onClick={() => {
-                  setKpIndex(3.0);
-                  setF107Sfu(145);
+                  startTransition(() => {
+                    setKpIndex(3.0);
+                    setF107Sfu(145);
+                  });
                 }}
               >
                 {t.railNominalWeatherBtn}
@@ -740,9 +891,12 @@ export const App: React.FC = () => {
                 data-testid="rail-g5-storm-btn"
                 className={`rail-chip-btn ${kpIndex >= 8.5 ? "active-crimson" : ""}`}
                 onClick={() => {
-                  setKpIndex(9.0);
-                  setF107Sfu(290);
-                  setCameraMode("AURORA");
+                  setTourActive(false);
+                  startTransition(() => {
+                    setKpIndex(9.0);
+                    setF107Sfu(290);
+                    setCameraMode("AURORA");
+                  });
                 }}
               >
                 {t.railG5StormBtn}
@@ -795,7 +949,7 @@ export const App: React.FC = () => {
         <OrbitalDeepWorkbench
           t={t}
           activeLab={activeLab}
-          onSelectLab={setActiveLab}
+          onSelectLab={(lab) => startTransition(() => setActiveLab(lab))}
           constellationConfig={constellationConfig}
           constellation={constellation}
           j2Rates={j2Rates}
@@ -805,18 +959,15 @@ export const App: React.FC = () => {
           destinationId={destinationId}
           onOriginChange={handleOriginChange}
           onDestChange={handleDestChange}
-          onSelectCorridor={(o, d) => {
-            setOriginId(o);
-            setDestinationId(d);
-          }}
+          onSelectCorridor={handleSelectCorridor}
           altitudeKm={altitudeKm}
-          onAltitudeChange={setAltitudeKm}
+          onAltitudeChange={handleAltitudeChange}
           inclinationDeg={inclinationDeg}
-          onInclinationChange={setInclinationDeg}
+          onInclinationChange={handleInclinationChange}
           numPlanes={numPlanes}
-          onNumPlanesChange={setNumPlanes}
+          onNumPlanesChange={handleNumPlanesChange}
           satsPerPlane={satsPerPlane}
-          onSatsPerPlaneChange={setSatsPerPlane}
+          onSatsPerPlaneChange={handleSatsPerPlaneChange}
           assessment={assessment}
           safeTargetSatId={safeTargetSatId}
           debrisId={debrisId}
@@ -829,50 +980,64 @@ export const App: React.FC = () => {
           burnExecuted={burnExecuted}
           onApplyThreatPreset={handleApplyThreatPreset}
           onTargetSatChange={(val) => {
-            setTargetSatId(val);
-            setBurnExecuted(false);
+            startTransition(() => {
+              setTargetSatId(val);
+              setBurnExecuted(false);
+            });
           }}
           onDebrisChange={(val) => {
-            setDebrisId(val);
-            setBurnExecuted(false);
+            startTransition(() => {
+              setDebrisId(val);
+              setBurnExecuted(false);
+            });
           }}
           onMissRadialChange={(val) => {
-            setMissRadialM(val);
-            setBurnExecuted(false);
+            startTransition(() => {
+              setMissRadialM(val);
+              setBurnExecuted(false);
+            });
           }}
           onMissIntrackChange={(val) => {
-            setMissIntrackM(val);
-            setBurnExecuted(false);
+            startTransition(() => {
+              setMissIntrackM(val);
+              setBurnExecuted(false);
+            });
           }}
-          onDeltaAltitudeChange={setDeltaAltitudeKm}
-          onLeadOrbitsChange={setLeadOrbits}
-          onWetMassChange={setWetMassKg}
-          onIspChange={setIspS}
-          onExecuteBurn={() => setBurnExecuted(true)}
-          onResetConjunction={() => setBurnExecuted(false)}
+          onDeltaAltitudeChange={(val) => startTransition(() => setDeltaAltitudeKm(val))}
+          onLeadOrbitsChange={(val) => startTransition(() => setLeadOrbits(val))}
+          onWetMassChange={(val) => startTransition(() => setWetMassKg(val))}
+          onIspChange={(val) => startTransition(() => setIspS(val))}
+          onExecuteBurn={() => {
+            setBurnExecuted(true);
+            audioFoleyRef.current?.triggerHandshakePing("burn");
+          }}
+          onResetConjunction={() => {
+            setBurnExecuted(false);
+            audioFoleyRef.current?.triggerHandshakePing("conjunction");
+          }}
           f107Sfu={f107Sfu}
-          onF107Change={setF107Sfu}
+          onF107Change={handleF107Change}
           kpIndex={kpIndex}
-          onKpChange={setKpIndex}
+          onKpChange={handleKpChange}
           ballisticCoeff={ballisticCoeff}
-          onBallisticCoeffChange={setBallisticCoeff}
+          onBallisticCoeffChange={(val) => startTransition(() => setBallisticCoeff(val))}
           pmdRate={pmdRate}
-          onPmdRateChange={setPmdRate}
+          onPmdRateChange={(val) => startTransition(() => setPmdRate(val))}
           initialDebrisCount={initialDebrisCount}
-          onInitialDebrisChange={setInitialDebrisCount}
+          onInitialDebrisChange={(val) => startTransition(() => setInitialDebrisCount(val))}
           launchCadence={launchCadence}
-          onLaunchCadenceChange={setLaunchCadence}
+          onLaunchCadenceChange={(val) => startTransition(() => setLaunchCadence(val))}
           solarKessler={solarKessler}
           elevationDeg={elevationDeg}
-          onElevationChange={setElevationDeg}
+          onElevationChange={(val) => startTransition(() => setElevationDeg(val))}
           carrierFreqGhz={carrierFreqGhz}
-          onCarrierFreqChange={setCarrierFreqGhz}
+          onCarrierFreqChange={(val) => startTransition(() => setCarrierFreqGhz(val))}
           rainRateMmHr={rainRateMmHr}
-          onRainRateChange={setRainRateMmHr}
+          onRainRateChange={(val) => startTransition(() => setRainRateMmHr(val))}
           cloudCoverPct={cloudCoverPct}
-          onCloudCoverChange={setCloudCoverPct}
+          onCloudCoverChange={(val) => startTransition(() => setCloudCoverPct(val))}
           bandwidthMhz={bandwidthMhz}
-          onBandwidthChange={setBandwidthMhz}
+          onBandwidthChange={(val) => startTransition(() => setBandwidthMhz(val))}
           siteDiversityActive={siteDiversityActive}
           onToggleSiteDiversity={() => setSiteDiversityActive((v) => !v)}
           linkBudget={linkBudget}
@@ -919,6 +1084,14 @@ export const App: React.FC = () => {
             <div className="shortcut-row">
               <span>{t.shortcutLang}</span>
               <kbd className="shortcut-kbd">L</kbd>
+            </div>
+            <div className="shortcut-row">
+              <span>{t.shortcutTour}</span>
+              <kbd className="shortcut-kbd">T</kbd>
+            </div>
+            <div className="shortcut-row">
+              <span>{t.shortcutAudio}</span>
+              <kbd className="shortcut-kbd">M</kbd>
             </div>
             <div className="shortcut-row shortcut-row-full">
               <span>{t.shortcutLegend}</span>

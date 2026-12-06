@@ -1,8 +1,4 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { DisposableRegistry } from './proceduralPbrFoundry';
 
 export type RenderTier = 'high-gpu' | 'balanced-swiftshader';
@@ -34,6 +30,7 @@ declare global {
 
 export interface RenderTierProfile {
   readonly tier: RenderTier;
+  readonly isIntegratedGpu: boolean;
   readonly rendererString: string;
   readonly vendorString: string;
   readonly maxDpr: number;
@@ -87,10 +84,11 @@ export function detectRenderTier(
   if (isSoftware) {
     return {
       tier: 'balanced-swiftshader',
+      isIntegratedGpu: false,
       rendererString,
       vendorString,
       maxDpr: 1.0,
-      shadowMapSize: 512,
+      shadowMapSize: 256,
       enableBloom: false,
       minFrameIntervalMs: 145,
       shadowAutoUpdate: false,
@@ -102,10 +100,11 @@ export function detectRenderTier(
 
   return {
     tier: 'high-gpu',
+    isIntegratedGpu: isIntegrated,
     rendererString,
     vendorString,
     maxDpr: isIntegrated ? 1.25 : 1.5,
-    shadowMapSize: 1024,
+    shadowMapSize: isIntegrated ? 512 : 1024,
     enableBloom: false,
     minFrameIntervalMs: 0,
     shadowAutoUpdate: false,
@@ -195,15 +194,23 @@ export interface HalfResBloomOptions {
 }
 
 /**
- * Optional half-resolution (0.5x) selective HDR bloom pipeline for hardware GPUs.
- * Never instantiate on balanced-swiftshader tier (native GLSL glow provides parity).
+ * Optional half-resolution (0.5x) selective HDR bloom pipeline loaded lazily via dynamic import().
+ * Strictly bypassed on balanced-swiftshader and integrated GPUs (native GLSL glow provides parity).
  */
-export function createHalfResBloomPipeline(
+export async function createHalfResBloomPipeline(
   renderer: THREE.WebGLRenderer,
   scene: THREE.Scene,
   camera: THREE.Camera,
   options: HalfResBloomOptions = {},
-): StagePostProcessor {
+): Promise<StagePostProcessor> {
+  const [{ EffectComposer }, { RenderPass }, { UnrealBloomPass }, { OutputPass }] =
+    await Promise.all([
+      import('three/examples/jsm/postprocessing/EffectComposer.js'),
+      import('three/examples/jsm/postprocessing/RenderPass.js'),
+      import('three/examples/jsm/postprocessing/UnrealBloomPass.js'),
+      import('three/examples/jsm/postprocessing/OutputPass.js'),
+    ]);
+
   const scale = options.resolutionScale ?? 0.5;
   const size = renderer.getSize(new THREE.Vector2());
   const composer = new EffectComposer(renderer);
@@ -504,14 +511,26 @@ export class StudioStageRuntime {
 
     if (
       this.activeTier === 'high-gpu' &&
+      !this.tierProfile.isIntegratedGpu &&
       options.enablePostBloomOnHighGpu === true
     ) {
-      this.postProcessor = createHalfResBloomPipeline(
+      void createHalfResBloomPipeline(
         this.renderer,
         this.scene,
         this.camera,
         options.bloomOptions,
-      );
+      )
+        .then((pipeline) => {
+          if (this.isDisposed) {
+            pipeline.dispose();
+            return;
+          }
+          this.postProcessor = pipeline;
+          this.resize();
+        })
+        .catch(() => {
+          // Gracefully keep direct renderer path if dynamic postprocessing fails
+        });
     }
 
     this.resize();

@@ -379,6 +379,11 @@ input {
   color: var(--emerald);
 }
 
+.hud-pill-ice {
+  border-color: var(--hairline-ice);
+  color: var(--ice);
+}
+
 .hud-pill-crimson {
   border-color: var(--hairline-coral);
   color: var(--coral);
@@ -482,6 +487,17 @@ input {
   letter-spacing: 0.04em;
   cursor: pointer;
   white-space: nowrap;
+}
+
+.hud-ctrl-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.hud-btn-icon {
+  flex-shrink: 0;
+  display: block;
 }
 
 .hud-ctrl-btn:hover {

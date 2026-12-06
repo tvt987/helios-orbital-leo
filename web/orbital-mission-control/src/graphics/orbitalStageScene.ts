@@ -47,9 +47,21 @@ import {
   type OrbitalChoreographyPose,
   type OrbitalDirectorState,
 } from '../engines/orbitalActivityDirector';
+import {
+  createInitialTourPose,
+  createInitialTourState,
+  evaluateTourPoseInto,
+  selectTourStop,
+  startGuidedTour,
+  stepGuidedTour,
+  stopGuidedTour,
+  type GuidedTourPose,
+  type GuidedTourState,
+  type TourStopId,
+} from '../engines/orbitalGuidedTour';
 import { LivingOrbitalActorsRig } from './livingOrbitalActors';
 
-export type { OrbitalActivityPhase };
+export type { OrbitalActivityPhase, TourStopId };
 export type CameraMode = 'RENDEZVOUS' | 'SHELL' | 'BPLANE' | 'AURORA';
 
 export interface OrbitalSceneState {
@@ -74,12 +86,16 @@ export interface OrbitalSceneState {
   sunLightingMode: 'TERMINATOR' | 'DAYSIDE' | 'ECLIPSE';
   activityPhase: OrbitalActivityPhase;
   activityAutoCycle: boolean;
+  tourActive: boolean;
+  tourStopId: TourStopId;
 }
 
 export interface OrbitalStageCallbacks {
   onClickEllipsoidBurn: () => void;
   onClickShellSatellite: (satId: string) => void;
   onActivityPhaseChange?: (phase: OrbitalActivityPhase) => void;
+  onTourStopChange?: (stopId: TourStopId) => void;
+  onTourInterrupt?: () => void;
   onHudTick?: (fps: number, cpuMs: number, tier: RenderTier, simEpochSec: number) => void;
   onCalloutsFrame?: (pins: ProjectedCalloutPin[]) => void;
   onHoverChange?: (hoveredLabel: string | null) => void;
@@ -244,6 +260,8 @@ export class OrbitalStageController {
   private state: OrbitalSceneState;
   private directorState: OrbitalDirectorState;
   private readonly choreographyPose: OrbitalChoreographyPose;
+  private tourState: GuidedTourState;
+  private readonly tourPose: GuidedTourPose;
   private readonly livingActors: LivingOrbitalActorsRig;
   private simEpochSeconds = 0;
   private burnAnim = 0;
@@ -321,10 +339,13 @@ export class OrbitalStageController {
     lastY: 0,
   };
 
-  // Pre-allocated scratch buffers
+  // Pre-allocated scratch buffers (ZERO per-frame heap allocations!)
   private readonly dummyObj = new THREE.Object3D();
   private readonly satPosCache: THREE.Vector3[] = [];
   private readonly satIdByIndex: string[] = [];
+  private readonly routeSatSet = new Set<string>();
+  private readonly severedSatSet = new Set<string>();
+  private readonly satIndexMap = new Map<string, number>();
   private readonly routeWaypoints: THREE.Vector3[] = [];
   private readonly heroAnchorPos = new THREE.Vector3();
   private readonly heroQuat = new THREE.Quaternion();
@@ -334,6 +355,11 @@ export class OrbitalStageController {
   private readonly basisMat = new THREE.Matrix4();
   private readonly scratchPosA = new THREE.Vector3();
   private readonly scratchVecC = new THREE.Vector3();
+  private readonly groundPassOriginPos = new THREE.Vector3();
+  private readonly groundPassNormal = new THREE.Vector3();
+  private readonly groundPassEast = new THREE.Vector3();
+  private readonly groundPassNorth = new THREE.Vector3();
+  private readonly worldUpVec = new THREE.Vector3(0, 1, 0);
   private readonly pointerNdc = new THREE.Vector2();
   private readonly calloutAnchors: CalloutAnchor[] = [];
   private readonly debrisWorldPos = new THREE.Vector3();
@@ -366,6 +392,8 @@ export class OrbitalStageController {
       initialState.activityAutoCycle,
     );
     this.choreographyPose = createInitialChoreographyPose(initialState.activityPhase);
+    this.tourState = createInitialTourState(initialState.tourActive, initialState.tourStopId);
+    this.tourPose = createInitialTourPose(initialState.tourStopId);
     this.callbacks = callbacks;
     this.simEpochSeconds = initialState.constellation.epochSeconds;
     this.burnAnim = initialState.burnExecuted ? 1.0 : 0.0;
@@ -434,12 +462,21 @@ export class OrbitalStageController {
     this.earthHorizonMat = createOrbitalEarthHorizonMaterial(initialState.kpIndex);
     this.runtime.registry.trackMany([this.earthSurfaceMat, this.earthHorizonMat]);
 
-    const earthGeo = new THREE.SphereGeometry(R_SCENE_EARTH, 72, 54);
+    const isSwTier = this.runtime.tierProfile.tier === 'balanced-swiftshader';
+    const earthGeo = new THREE.SphereGeometry(
+      R_SCENE_EARTH,
+      isSwTier ? 48 : 72,
+      isSwTier ? 36 : 54,
+    );
     const earthMesh = new THREE.Mesh(earthGeo, this.earthSurfaceMat);
     earthMesh.receiveShadow = false;
     this.earthGroup.add(earthMesh);
 
-    const horizonGeo = new THREE.SphereGeometry(R_SCENE_EARTH * 1.046, 64, 48);
+    const horizonGeo = new THREE.SphereGeometry(
+      R_SCENE_EARTH * 1.046,
+      isSwTier ? 44 : 64,
+      isSwTier ? 32 : 48,
+    );
     const horizonMesh = new THREE.Mesh(horizonGeo, this.earthHorizonMat);
     this.earthGroup.add(horizonMesh);
     this.scene.add(this.earthGroup);
@@ -1258,6 +1295,32 @@ export class OrbitalStageController {
       };
     }
 
+    // Sync Wave 19 4-Stop Guided Cinematic Camera Tour state cleanly
+    if (next.tourActive !== this.tourState.active) {
+      this.tourState = next.tourActive
+        ? startGuidedTour(this.tourState, next.tourStopId)
+        : stopGuidedTour(this.tourState);
+      this.sunSnapPending = true;
+    } else if (next.tourActive && next.tourStopId !== this.tourState.stopId) {
+      this.tourState = selectTourStop(this.tourState, next.tourStopId, true);
+      this.sunSnapPending = true;
+    }
+
+    // Pre-populate zero-allocation lookup sets/maps outside requestAnimationFrame
+    this.routeSatSet.clear();
+    for (let i = 0; i < next.routing.satellitePath.length; i++) {
+      this.routeSatSet.add(next.routing.satellitePath[i]);
+    }
+    this.severedSatSet.clear();
+    for (let i = 0; i < next.severedSatIds.length; i++) {
+      this.severedSatSet.add(next.severedSatIds[i]);
+    }
+    this.satIndexMap.clear();
+    const satCount = Math.min(next.constellation.satellites.length, MAX_SHELL_SATS);
+    for (let i = 0; i < satCount; i++) {
+      this.satIndexMap.set(next.constellation.satellites[i].satId, i);
+    }
+
     // Update solar illumination intensities & snap sun immediately on lighting/camera transitions
     if (next.sunLightingMode === 'DAYSIDE') {
       this.sunLight.intensity = 4.05;
@@ -1318,7 +1381,8 @@ export class OrbitalStageController {
 
     // Refresh orbital rings & active Dijkstra route geometry if shell/corridor changed
     const shellKey = `${next.constellation.numPlanes}:${next.constellation.inclinationDeg}:${next.constellation.altitudeKm}`;
-    if (shellKey !== this.lastShellKey) {
+    const shellChanged = shellKey !== this.lastShellKey;
+    if (shellChanged) {
       this.lastShellKey = shellKey;
       this.rebuildOrbitRings(next.constellation);
     }
@@ -1332,8 +1396,17 @@ export class OrbitalStageController {
     // Dynamically refresh 3D callout metadata on every state mutation (Rule 7!)
     this.refreshCalloutMetadata();
 
-    // Mark cached shadows dirty on discrete state transitions (Rule 10)
-    this.runtime.invalidateShadows();
+    // Mark cached shadows dirty only when lighting, camera, burn, or orbital shell geometry actually changes
+    if (
+      shellChanged ||
+      prev.sunLightingMode !== next.sunLightingMode ||
+      prev.cameraMode !== next.cameraMode ||
+      prev.burnExecuted !== next.burnExecuted ||
+      prev.tourActive !== next.tourActive ||
+      prev.tourStopId !== next.tourStopId
+    ) {
+      this.runtime.invalidateShadows();
+    }
   }
 
   private refreshCalloutMetadata(): void {
@@ -1453,7 +1526,7 @@ export class OrbitalStageController {
     const st = this.state;
     const simDt = st.paused || this.reducedMotion ? 0 : dt;
 
-    // Advance orbital epoch & Living World choreography smoothly inside Three.js runtime (ZERO React setState per Rule 9!)
+    // Advance orbital epoch, Living World choreography & Guided Tour smoothly inside Three.js runtime (ZERO React setState per Rule 9!)
     if (simDt > 0) {
       this.simEpochSeconds = (this.simEpochSeconds + simDt * Math.max(1, st.timeWarp) * 0.35) % 86400;
       const stepped = stepActivityDirector(this.directorState, simDt);
@@ -1461,8 +1534,19 @@ export class OrbitalStageController {
       if (stepped.phaseChanged) {
         this.callbacks.onActivityPhaseChange?.(this.directorState.activePhase);
       }
+      if (this.tourState.active) {
+        const steppedTour = stepGuidedTour(this.tourState, simDt);
+        this.tourState = steppedTour.state;
+        if (steppedTour.stopChanged) {
+          this.sunSnapPending = true;
+          this.callbacks.onTourStopChange?.(this.tourState.stopId);
+        }
+      }
     }
     evaluateChoreographyPoseInto(this.directorState, elapsedSec, dt, this.choreographyPose);
+    if (this.tourState.active) {
+      evaluateTourPoseInto(this.tourState, this.tourPose);
+    }
 
     // Smooth CAM burn animation
     const targetBurn = st.burnExecuted ? 1.0 : 0.0;
@@ -1494,10 +1578,11 @@ export class OrbitalStageController {
     this.heroSolarPortWing.rotation.x = panelPitch;
     this.heroSolarStbdWing.rotation.x = panelPitch;
 
-    // Update Walker-Delta 72/6/1 Instanced Satellite Shell
+    // Update Walker-Delta 72/6/1 Instanced Satellite Shell (ZERO per-frame Set/Map allocations!)
     const c = st.constellation;
-    const routeSet = new Set(st.routing.satellitePath);
-    const severedSet = new Set(st.severedSatIds);
+    const isCloseCam = this.tourState.active
+      ? this.tourPose.isCloseCam
+      : st.cameraMode === 'RENDEZVOUS' || st.cameraMode === 'BPLANE';
     const count = Math.min(c.satellites.length, MAX_SHELL_SATS);
     this.satBusInstanced.count = count;
     this.satWingInstanced.count = count;
@@ -1514,8 +1599,8 @@ export class OrbitalStageController {
       const sat = c.satellites[i];
       this.satIdByIndex[i] = sat.satId;
       const isTarget = sat.satId === st.targetSatId;
-      const isSevered = severedSet.has(sat.satId);
-      const isOnRoute = routeSet.has(sat.satId);
+      const isSevered = this.severedSatSet.has(sat.satId);
+      const isOnRoute = this.routeSatSet.has(sat.satId);
       if (isTarget) heroIdx = i;
 
       // Subtle continuous orbital advancement along plane without allocating arrays
@@ -1528,8 +1613,8 @@ export class OrbitalStageController {
 
       this.dummyObj.position.copy(pos);
       this.dummyObj.lookAt(0, 0, 0);
-      // Hide tiny micro-satellite proxy at targetSatId when in close-up Rendezvous/BPlane
-      const hideProxy = isTarget && (st.cameraMode === 'RENDEZVOUS' || st.cameraMode === 'BPLANE');
+      // Hide tiny micro-satellite proxy at targetSatId when in close-up Rendezvous/BPlane/Tour close-up
+      const hideProxy = isTarget && isCloseCam;
       const s = hideProxy ? 0.0001 : isOnRoute ? 1.38 : isSevered ? 1.25 : 1.0;
       this.dummyObj.scale.setScalar(s);
       this.dummyObj.updateMatrix();
@@ -1563,7 +1648,6 @@ export class OrbitalStageController {
     this.heroQuat.setFromRotationMatrix(this.basisMat);
 
     // Smoothly size hero spacecraft between close-up Rendezvous/B-Plane and wide Shell/Aurora views
-    const isCloseCam = st.cameraMode === 'RENDEZVOUS' || st.cameraMode === 'BPLANE';
     const targetHeroScale = isCloseCam ? 1.0 : 0.42;
     this.heroVisualScale = dampValue(this.heroVisualScale, targetHeroScale, 6.0, dt);
 
@@ -1700,19 +1784,17 @@ export class OrbitalStageController {
       .copy(this.heroAnchorPos)
       .addScaledVector(this.basisY, -6.0);
 
-    // Update Optical ISL 4-terminal LineSegments (1 draw call)
+    // Update Optical ISL 4-terminal LineSegments (1 draw call, zero per-frame Map allocation!)
     this.islLineSegments.visible = st.showIslMesh && !isCloseCam;
     if (this.islLineSegments.visible) {
-      const satIndexMap = new Map<string, number>();
-      for (let i = 0; i < count; i++) satIndexMap.set(c.satellites[i].satId, i);
       const arr = this.islPosAttr.array as Float32Array;
       let ptr = 0;
       const maxLinks = Math.min(c.islLinks.length, MAX_ISL_SEGMENTS);
       for (let k = 0; k < maxLinks; k++) {
         const link = c.islLinks[k];
-        if (severedSet.has(link.fromSat) || severedSet.has(link.toSat)) continue;
-        const ia = satIndexMap.get(link.fromSat);
-        const ib = satIndexMap.get(link.toSat);
+        if (this.severedSatSet.has(link.fromSat) || this.severedSatSet.has(link.toSat)) continue;
+        const ia = this.satIndexMap.get(link.fromSat);
+        const ib = this.satIndexMap.get(link.toSat);
         if (ia === undefined || ib === undefined) continue;
         const pa = this.satPosCache[ia];
         const pb = this.satPosCache[ib];
@@ -1818,8 +1900,64 @@ export class OrbitalStageController {
     const zMul = this.camState.zoomMul;
     const yaw = this.camState.yawOffset;
     const pitch = this.camState.pitchOffset;
+    let alignHeroUp = mode === 'RENDEZVOUS' || mode === 'BPLANE';
 
-    if (mode === 'RENDEZVOUS') {
+    if (this.tourState.active) {
+      const tp = this.tourPose;
+      alignHeroUp = tp.isCloseCam;
+      if (tp.stopId === 'FLIGHT_DESK' || tp.stopId === 'OPTICAL_ISL') {
+        // Close-up RTN hero glide across Flight Director Mission Desk or Optical ISL Lasercom Turrets
+        this.camState.targetPos
+          .copy(this.heroAnchorPos)
+          .addScaledVector(this.basisX, tp.camX * zMul)
+          .addScaledVector(this.basisY, tp.camY * zMul)
+          .addScaledVector(this.basisZ, tp.camZ * zMul);
+        this.camState.targetLook
+          .copy(this.heroAnchorPos)
+          .addScaledVector(this.basisX, tp.lookX)
+          .addScaledVector(this.basisY, tp.lookY)
+          .addScaledVector(this.basisZ, tp.lookZ);
+      } else if (tp.stopId === 'WALKER_SHELL') {
+        // Global Walker-Delta 72/6/1 orbital shell spherical glide
+        const r = tp.camX * zMul;
+        const theta = tp.camY;
+        const phi = tp.camZ;
+        this.camState.targetPos.set(
+          r * Math.sin(phi) * Math.cos(theta),
+          r * Math.cos(phi),
+          r * Math.sin(phi) * Math.sin(theta),
+        );
+        this.camState.targetLook.set(tp.lookX, tp.lookY, tp.lookZ);
+      } else {
+        // GROUND_PASS: Low-orbit horizon pass directly above the active Origin Ground Gateway
+        const originStation =
+          STATION_LIST.find((s) => s.id === this.state.originId) ?? STATION_LIST[0];
+        const eci = latLonToEci(
+          originStation.latDeg,
+          originStation.lonDeg,
+          0,
+          this.simEpochSeconds,
+        );
+        eciToSceneInto(eci, 0, 0.04, this.groundPassOriginPos);
+        this.groundPassNormal.copy(this.groundPassOriginPos).normalize();
+        this.groundPassEast.crossVectors(this.worldUpVec, this.groundPassNormal);
+        if (this.groundPassEast.lengthSq() < 1e-4) {
+          this.groundPassEast.set(1, 0, 0);
+        } else {
+          this.groundPassEast.normalize();
+        }
+        this.groundPassNorth
+          .crossVectors(this.groundPassNormal, this.groundPassEast)
+          .normalize();
+
+        this.camState.targetPos
+          .copy(this.groundPassNormal)
+          .multiplyScalar(tp.camX * zMul)
+          .addScaledVector(this.groundPassEast, tp.camY * zMul)
+          .addScaledVector(this.groundPassNorth, tp.camZ * zMul);
+        this.camState.targetLook.copy(this.groundPassOriginPos).multiplyScalar(0.72);
+      }
+    } else if (mode === 'RENDEZVOUS') {
       // Hero Cam #1: Dramatic 3/4 orbital close-to-mid framing of Gold-Kapton satellite + sculpted AESA
       // fore-deck + Living World Flight Director console + Docking Dragon + Foster 3-sigma ellipsoid!
       const dist = 2.68 * zMul;
@@ -1881,13 +2019,15 @@ export class OrbitalStageController {
       this.camState.currentPos.copy(this.camState.targetPos);
       this.camState.currentLook.copy(this.camState.targetLook);
     } else {
-      dampVector3(this.camState.currentPos, this.camState.targetPos, 5.6, dt);
-      dampVector3(this.camState.currentLook, this.camState.targetLook, 6.2, dt);
+      const posSpeed = this.tourState.active ? 4.4 : 5.6;
+      const lookSpeed = this.tourState.active ? 5.0 : 6.2;
+      dampVector3(this.camState.currentPos, this.camState.targetPos, posSpeed, dt);
+      dampVector3(this.camState.currentLook, this.camState.targetLook, lookSpeed, dt);
     }
 
     this.camera.position.copy(this.camState.currentPos);
     // Keep horizon cleanly aligned with Earth radial Up in close orbital modes!
-    if (mode === 'RENDEZVOUS' || mode === 'BPLANE') {
+    if (alignHeroUp) {
       this.scratchVecC.copy(this.basisY);
       this.camera.up.lerp(this.scratchVecC, dampFactor(6.0, dt)).normalize();
     } else {
@@ -1924,8 +2064,9 @@ export class OrbitalStageController {
     const raycaster = this.runtime.scratch.raycaster;
     raycaster.setFromCamera(this.pointerNdc, this.camera);
 
-    const isCloseCam =
-      this.state.cameraMode === 'RENDEZVOUS' || this.state.cameraMode === 'BPLANE';
+    const isCloseCam = this.tourState.active
+      ? this.tourPose.isCloseCam
+      : this.state.cameraMode === 'RENDEZVOUS' || this.state.cameraMode === 'BPLANE';
 
     if (isCloseCam) {
       const closeHits = raycaster.intersectObjects(
@@ -1964,6 +2105,13 @@ export class OrbitalStageController {
       const dy = e.clientY - this.camState.lastY;
       this.camState.lastX = e.clientX;
       this.camState.lastY = e.clientY;
+      if (
+        this.tourState.active &&
+        Math.hypot(e.clientX - this.camState.downX, e.clientY - this.camState.downY) > 4
+      ) {
+        this.tourState = stopGuidedTour(this.tourState);
+        this.callbacks.onTourInterrupt?.();
+      }
       this.camState.targetYawOffset -= dx * 0.0065;
       this.camState.targetPitchOffset = Math.max(
         -0.85,

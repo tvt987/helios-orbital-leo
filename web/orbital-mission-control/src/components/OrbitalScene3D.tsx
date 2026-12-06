@@ -9,11 +9,13 @@ import {
   OrbitalActivityPhase,
   OrbitalSceneState,
   OrbitalStageController,
+  TourStopId,
 } from "../graphics/orbitalStageScene";
+import { getTourStopSpec } from "../engines/orbitalGuidedTour";
 import type { ProjectedCalloutPin } from "../graphics";
 import { MissionCopy } from "../i18n";
 
-export type { CameraMode, OrbitalActivityPhase };
+export type { CameraMode, OrbitalActivityPhase, TourStopId };
 export type SunLightingMode = "TERMINATOR" | "DAYSIDE" | "ECLIPSE";
 
 interface OrbitalScene3DProps {
@@ -49,6 +51,13 @@ interface OrbitalScene3DProps {
   onSelectActivityPhase: (phase: OrbitalActivityPhase) => void;
   onToggleActivityAutoCycle: () => void;
   onActivityAutoAdvance: (phase: OrbitalActivityPhase) => void;
+  tourActive: boolean;
+  tourStopId: TourStopId;
+  onToggleTour: () => void;
+  onTourStopAdvance: (stopId: TourStopId) => void;
+  onTourInterrupt: () => void;
+  soundEnabled: boolean;
+  onToggleSound: () => void;
 }
 
 function formatUtcClock(epochSec: number): string {
@@ -92,6 +101,13 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
   onSelectActivityPhase,
   onToggleActivityAutoCycle,
   onActivityAutoAdvance,
+  tourActive,
+  tourStopId,
+  onToggleTour,
+  onTourStopAdvance,
+  onTourInterrupt,
+  soundEnabled,
+  onToggleSound,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<OrbitalStageController | null>(null);
@@ -123,11 +139,15 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
     onClickEllipsoidBurn,
     onClickShellSatellite,
     onActivityAutoAdvance,
+    onTourStopAdvance,
+    onTourInterrupt,
   });
   callbacksRef.current = {
     onClickEllipsoidBurn,
     onClickShellSatellite,
     onActivityAutoAdvance,
+    onTourStopAdvance,
+    onTourInterrupt,
   };
 
   const sceneState: OrbitalSceneState = {
@@ -152,6 +172,8 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
     sunLightingMode,
     activityPhase,
     activityAutoCycle,
+    tourActive,
+    tourStopId,
   };
 
   const initialStateRef = useRef(sceneState);
@@ -187,6 +209,8 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
         onClickEllipsoidBurn: () => callbacksRef.current.onClickEllipsoidBurn(),
         onClickShellSatellite: (satId) => callbacksRef.current.onClickShellSatellite(satId),
         onActivityPhaseChange: (phase) => callbacksRef.current.onActivityAutoAdvance(phase),
+        onTourStopChange: (stopId) => callbacksRef.current.onTourStopAdvance(stopId),
+        onTourInterrupt: () => callbacksRef.current.onTourInterrupt(),
         onHudTick: (fps, cpuMs, tier, simEpochSec) => {
           if (inspectorRef.current) {
             inspectorRef.current.apply();
@@ -268,6 +292,8 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
     sunLightingMode,
     activityPhase,
     activityAutoCycle,
+    tourActive,
+    tourStopId,
   ]);
 
   const handleCapturePng = () => {
@@ -299,6 +325,16 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
         ? t.lightDayside
         : t.lightEclipse;
 
+  const tourSpec = getTourStopSpec(tourStopId);
+  const tourStopLabel =
+    tourStopId === "FLIGHT_DESK"
+      ? t.tourStopFlightDesk
+      : tourStopId === "WALKER_SHELL"
+        ? t.tourStopWalkerShell
+        : tourStopId === "OPTICAL_ISL"
+          ? t.tourStopOpticalIsl
+          : t.tourStopGroundPass;
+
   return (
     <section className="hero-viewport-panel" aria-label="3D Orbital Spatial Stage">
       {/* Persistent WebGL2 Canvas Stage (Zero overlays per Rule 11!) */}
@@ -316,6 +352,11 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
           <span className="hud-pill hud-pill-gold">
             {camBadgeLabel} · {lightBadgeLabel}
           </span>
+          {tourActive && (
+            <span className="hud-pill hud-pill-ice" data-testid="hud-tour-pill">
+              TOUR {tourSpec.stepCode}/04 · {tourStopLabel}
+            </span>
+          )}
           <span
             className={`hud-pill ${
               burnExecuted
@@ -480,6 +521,63 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
               }}
             >
               SHADER
+            </button>
+          </div>
+
+          <div className="hud-cam-group" role="group" aria-label="Guided Tour & Audio Foley">
+            <button
+              type="button"
+              data-testid="guided-tour-btn"
+              aria-pressed={tourActive}
+              className={`hud-ctrl-btn hud-ctrl-pill ${tourActive ? "active" : ""}`}
+              onClick={onToggleTour}
+            >
+              <svg
+                className="hud-btn-icon"
+                width="11"
+                height="11"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                aria-hidden="true"
+              >
+                <circle cx="8" cy="8" r="6" />
+                <polygon points="6.5,5.5 11,8 6.5,10.5" fill="currentColor" stroke="none" />
+              </svg>
+              <span>
+                {tourActive ? `${t.tourLabel} ${tourSpec.index + 1}/4` : t.tourLabel}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="audio-foley-btn"
+              aria-pressed={soundEnabled}
+              className={`hud-ctrl-btn hud-ctrl-pill ${soundEnabled ? "active-gold" : ""}`}
+              onClick={onToggleSound}
+            >
+              <svg
+                className="hud-btn-icon"
+                width="11"
+                height="11"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                aria-hidden="true"
+              >
+                <path d="M2.5 6.2h2.8L9 3v10L5.3 9.8H2.5z" />
+                {soundEnabled ? (
+                  <>
+                    <path d="M11.3 5.7a3.2 3.2 0 0 1 0 4.6" />
+                    <path d="M13.2 3.8a5.8 5.8 0 0 1 0 8.4" />
+                  </>
+                ) : (
+                  <path d="M11.2 5.8l3.2 4.4M14.4 5.8l-3.2 4.4" />
+                )}
+              </svg>
+              <span>{soundEnabled ? t.soundOn : t.soundOff}</span>
             </button>
           </div>
         </div>

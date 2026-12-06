@@ -44,6 +44,16 @@ export interface MissionCopy {
   seqDescDockingLock: string;
   seqDescSolarDeploy: string;
   seqDescDebrisBurn: string;
+  // Wave 19 Opt-In Web Audio Foley & 4-Stop Guided Cinematic Tour (EN/VI zero-emoji)
+  soundOff: string;
+  soundOn: string;
+  tourLabel: string;
+  tourStopFlightDesk: string;
+  tourStopWalkerShell: string;
+  tourStopOpticalIsl: string;
+  tourStopGroundPass: string;
+  shortcutTour: string;
+  shortcutAudio: string;
   // Docked Command Rail (concise EN/VI zero-ellipsis)
   railTitle: string;
   railCamSection: string;
@@ -268,6 +278,15 @@ export const COPY: Record<Locale, MissionCopy> = {
     seqDescDockingLock: "RCS PULSE // CAPTURE RING LOCKED ON HUB",
     seqDescSolarDeploy: "SOLAR WINGS DEPLOYED // OPTICAL LASER LOCKED",
     seqDescDebrisBurn: "AMBER DELTA-V HALO // ORBIT SAFETY RAISED",
+    soundOff: "Sound: OFF",
+    soundOn: "Sound: ON",
+    tourLabel: "Tour",
+    tourStopFlightDesk: "Flight Desk",
+    tourStopWalkerShell: "Walker Shell",
+    tourStopOpticalIsl: "Optical ISL",
+    tourStopGroundPass: "Ground Pass",
+    shortcutTour: "Guided Tour",
+    shortcutAudio: "Foley Sound",
     railTitle: "FLIGHT DYNAMICS COMMAND",
     railCamSection: "CONJUNCTION & HOHMANN CAM",
     railCorridorSection: "OPTICAL ISL CORRIDOR",
@@ -488,6 +507,15 @@ export const COPY: Record<Locale, MissionCopy> = {
     seqDescDockingLock: "ĐẨY RCS // KHÓA VÒNG GHÉP NỐI XANH LỤC",
     seqDescSolarDeploy: "MỞ CÁNH PIN MẶT TRỜI // KHÓA LASER QUANG",
     seqDescDebrisBurn: "VÒNG ĐỐT DELTA-V CAM // NÂNG BIÊN AN TOÀN",
+    soundOff: "Âm Thanh: TẮT",
+    soundOn: "Âm Thanh: BẬT",
+    tourLabel: "Tham Quan",
+    tourStopFlightDesk: "Bàn Chỉ Huy",
+    tourStopWalkerShell: "Chòm Vệ Tinh",
+    tourStopOpticalIsl: "Laser ISL",
+    tourStopGroundPass: "Trạm Mặt Đất",
+    shortcutTour: "Chế Độ Tour",
+    shortcutAudio: "Âm Thanh Foley",
     railTitle: "ĐIỀU KHIỂN ĐỘNG LỰC BAY",
     railCamSection: "VA CHẠM & ĐỐT HOHMANN",
     railCorridorSection: "TUYẾN LASER ISL",
