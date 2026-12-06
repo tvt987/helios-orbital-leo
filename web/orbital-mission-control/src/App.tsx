@@ -9,7 +9,7 @@ import {
   routeIslVsFiber,
   simulateSolarDragAndKessler,
 } from "./engines/orbitalEngine";
-import type { CameraMode, SunLightingMode } from "./components/OrbitalScene3D";
+import type { CameraMode, OrbitalActivityPhase, SunLightingMode } from "./components/OrbitalScene3D";
 import type { DeepLabKey } from "./components/OrbitalDeepWorkbench";
 import type { ThreatPreset } from "./components/ConjunctionLabPanel";
 import { COPY, Locale } from "./i18n";
@@ -59,6 +59,10 @@ export const App: React.FC = () => {
   const [paused, setPaused] = useState<boolean>(false);
   const [cameraResetTick, setCameraResetTick] = useState<number>(0);
   const [showShortcuts, setShowShortcuts] = useState<boolean>(false);
+
+  // Wave 18 Living World Activity Sequence Director State (Auto-Cycle driven inside Three.js rAF, ZERO setInterval!)
+  const [activityPhase, setActivityPhase] = useState<OrbitalActivityPhase>("ORBIT_WATCH");
+  const [activityAutoCycle, setActivityAutoCycle] = useState<boolean>(true);
 
   // Kessler Debris Conjunction & Hohmann Burn State
   const [targetSatId, setTargetSatId] = useState<string>("HEL-01-03");
@@ -346,6 +350,20 @@ export const App: React.FC = () => {
     setBurnExecuted((prev) => !prev);
   };
 
+  const handleSelectActivityPhase = (phase: OrbitalActivityPhase) => {
+    setActivityPhase(phase);
+    setActivityAutoCycle(false);
+    setCameraMode((prev) => (prev === "SHELL" || prev === "AURORA" ? "RENDEZVOUS" : prev));
+  };
+
+  const handleToggleActivityAutoCycle = () => {
+    setActivityAutoCycle((prev) => !prev);
+  };
+
+  const handleActivityAutoAdvance = (phase: OrbitalActivityPhase) => {
+    setActivityPhase(phase);
+  };
+
   const handleToggleSeverSat = (satId: string) => {
     setSeveredSatIds((prev) =>
       prev.includes(satId) ? prev.filter((id) => id !== satId) : [...prev.slice(-4), satId],
@@ -543,6 +561,11 @@ export const App: React.FC = () => {
             timeWarp={30}
             onTogglePause={() => setPaused((p) => !p)}
             cameraResetTick={cameraResetTick}
+            activityPhase={activityPhase}
+            activityAutoCycle={activityAutoCycle}
+            onSelectActivityPhase={handleSelectActivityPhase}
+            onToggleActivityAutoCycle={handleToggleActivityAutoCycle}
+            onActivityAutoAdvance={handleActivityAutoAdvance}
           />
         </Suspense>
 

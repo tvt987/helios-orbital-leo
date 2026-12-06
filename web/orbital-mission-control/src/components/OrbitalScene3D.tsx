@@ -6,13 +6,14 @@ import {
 } from "../engines/orbitalEngine";
 import {
   CameraMode,
+  OrbitalActivityPhase,
   OrbitalSceneState,
   OrbitalStageController,
 } from "../graphics/orbitalStageScene";
 import type { ProjectedCalloutPin } from "../graphics";
 import { MissionCopy } from "../i18n";
 
-export type { CameraMode };
+export type { CameraMode, OrbitalActivityPhase };
 export type SunLightingMode = "TERMINATOR" | "DAYSIDE" | "ECLIPSE";
 
 interface OrbitalScene3DProps {
@@ -43,6 +44,11 @@ interface OrbitalScene3DProps {
   timeWarp: number;
   onTogglePause: () => void;
   cameraResetTick: number;
+  activityPhase: OrbitalActivityPhase;
+  activityAutoCycle: boolean;
+  onSelectActivityPhase: (phase: OrbitalActivityPhase) => void;
+  onToggleActivityAutoCycle: () => void;
+  onActivityAutoAdvance: (phase: OrbitalActivityPhase) => void;
 }
 
 function formatUtcClock(epochSec: number): string {
@@ -81,6 +87,11 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
   timeWarp,
   onTogglePause,
   cameraResetTick,
+  activityPhase,
+  activityAutoCycle,
+  onSelectActivityPhase,
+  onToggleActivityAutoCycle,
+  onActivityAutoAdvance,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<OrbitalStageController | null>(null);
@@ -111,10 +122,12 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
   const callbacksRef = useRef({
     onClickEllipsoidBurn,
     onClickShellSatellite,
+    onActivityAutoAdvance,
   });
   callbacksRef.current = {
     onClickEllipsoidBurn,
     onClickShellSatellite,
+    onActivityAutoAdvance,
   };
 
   const sceneState: OrbitalSceneState = {
@@ -137,6 +150,8 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
     timeWarp,
     cameraResetTick,
     sunLightingMode,
+    activityPhase,
+    activityAutoCycle,
   };
 
   const initialStateRef = useRef(sceneState);
@@ -171,6 +186,7 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
       const controller = new OrbitalStageController(container, initialStateRef.current, {
         onClickEllipsoidBurn: () => callbacksRef.current.onClickEllipsoidBurn(),
         onClickShellSatellite: (satId) => callbacksRef.current.onClickShellSatellite(satId),
+        onActivityPhaseChange: (phase) => callbacksRef.current.onActivityAutoAdvance(phase),
         onHudTick: (fps, cpuMs, tier, simEpochSec) => {
           if (inspectorRef.current) {
             inspectorRef.current.apply();
@@ -250,6 +266,8 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
     timeWarp,
     cameraResetTick,
     sunLightingMode,
+    activityPhase,
+    activityAutoCycle,
   ]);
 
   const handleCapturePng = () => {
@@ -464,6 +482,65 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
               SHADER
             </button>
           </div>
+        </div>
+      </div>
+
+      {/* Wave 18 Mission Control Living Sequence Director Bar (Zero-Emoji, Bilingual EN/VI) */}
+      <div className="hud-sequence-bar" role="region" aria-label={t.seqBarLabel}>
+        <div className="seq-bar-head">
+          <span className={`seq-live-dot ${activityPhase === "DEBRIS_BURN" ? "amber" : "mint"}`} aria-hidden="true" />
+          <span className="seq-bar-title mono">{t.seqBarLabel}</span>
+          <span className="seq-bar-telemetry mono">
+            {activityPhase === "ORBIT_WATCH"
+              ? t.seqDescOrbitWatch
+              : activityPhase === "DOCKING_LOCK"
+                ? t.seqDescDockingLock
+                : activityPhase === "SOLAR_DEPLOY"
+                  ? t.seqDescSolarDeploy
+                  : t.seqDescDebrisBurn}
+          </span>
+        </div>
+
+        <div className="seq-bar-controls" role="group" aria-label={t.seqBarLabel}>
+          {(
+            [
+              ["ORBIT_WATCH", "01", t.seqPhaseOrbitWatch],
+              ["DOCKING_LOCK", "02", t.seqPhaseDockingLock],
+              ["SOLAR_DEPLOY", "03", t.seqPhaseSolarDeploy],
+              ["DEBRIS_BURN", "04", t.seqPhaseDebrisBurn],
+            ] as const
+          ).map(([phaseId, stepNum, label]) => {
+            const isActive = activityPhase === phaseId;
+            const activeClass = isActive
+              ? phaseId === "DEBRIS_BURN"
+                ? "active-amber"
+                : "active-mint"
+              : "";
+            return (
+              <button
+                key={phaseId}
+                type="button"
+                data-testid={`seq-phase-${phaseId.toLowerCase()}`}
+                aria-pressed={isActive}
+                className={`seq-phase-btn ${activeClass}`}
+                onClick={() => onSelectActivityPhase(phaseId)}
+              >
+                <span className="seq-step-num">{stepNum}</span>
+                <span>{label}</span>
+              </button>
+            );
+          })}
+
+          <button
+            type="button"
+            data-testid="seq-autocycle-btn"
+            aria-pressed={activityAutoCycle}
+            className={`seq-phase-btn seq-auto-btn ${activityAutoCycle ? "active-gold" : ""}`}
+            onClick={onToggleActivityAutoCycle}
+          >
+            <span className={`seq-auto-dot ${activityAutoCycle ? "on" : ""}`} aria-hidden="true" />
+            <span>{t.seqAutoCycle}</span>
+          </button>
         </div>
       </div>
 

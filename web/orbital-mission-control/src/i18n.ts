@@ -33,6 +33,17 @@ export interface MissionCopy {
   legendIslPath: string;
   legendDebris: string;
   legendAurora: string;
+  // Wave 18 Living World Sequence Director (concise EN/VI zero-emoji)
+  seqBarLabel: string;
+  seqAutoCycle: string;
+  seqPhaseOrbitWatch: string;
+  seqPhaseDockingLock: string;
+  seqPhaseSolarDeploy: string;
+  seqPhaseDebrisBurn: string;
+  seqDescOrbitWatch: string;
+  seqDescDockingLock: string;
+  seqDescSolarDeploy: string;
+  seqDescDebrisBurn: string;
   // Docked Command Rail (concise EN/VI zero-ellipsis)
   railTitle: string;
   railCamSection: string;
@@ -247,6 +258,16 @@ export const COPY: Record<Locale, MissionCopy> = {
     legendIslPath: "OPTICAL ISL",
     legendDebris: "3σ DEBRIS",
     legendAurora: "Kp AURORA",
+    seqBarLabel: "MISSION SEQUENCE",
+    seqAutoCycle: "Auto-Cycle",
+    seqPhaseOrbitWatch: "Orbit Watch",
+    seqPhaseDockingLock: "Docking Lock",
+    seqPhaseSolarDeploy: "Solar Deploy",
+    seqPhaseDebrisBurn: "Debris Burn",
+    seqDescOrbitWatch: "DIRECTOR TRACKING LEO // DRAGON ON APPROACH",
+    seqDescDockingLock: "RCS PULSE // CAPTURE RING LOCKED ON HUB",
+    seqDescSolarDeploy: "SOLAR WINGS DEPLOYED // OPTICAL LASER LOCKED",
+    seqDescDebrisBurn: "AMBER DELTA-V HALO // ORBIT SAFETY RAISED",
     railTitle: "FLIGHT DYNAMICS COMMAND",
     railCamSection: "CONJUNCTION & HOHMANN CAM",
     railCorridorSection: "OPTICAL ISL CORRIDOR",
@@ -457,6 +478,16 @@ export const COPY: Record<Locale, MissionCopy> = {
     legendIslPath: "LASER ISL",
     legendDebris: "RÁC 3σ",
     legendAurora: "CỰC QUANG Kp",
+    seqBarLabel: "CHUỖI NHIỆM VỤ",
+    seqAutoCycle: "Tự Động",
+    seqPhaseOrbitWatch: "Giám Sát Quỹ Đạo",
+    seqPhaseDockingLock: "Ghép Nối Trạm",
+    seqPhaseSolarDeploy: "Mở Cánh Pin Mặt Trời",
+    seqPhaseDebrisBurn: "Tránh Rác Vũ Trụ",
+    seqDescOrbitWatch: "CHỈ HUY GIÁM SÁT LEO // TÀU TIẾP CẬN TRẠM",
+    seqDescDockingLock: "ĐẨY RCS // KHÓA VÒNG GHÉP NỐI XANH LỤC",
+    seqDescSolarDeploy: "MỞ CÁNH PIN MẶT TRỜI // KHÓA LASER QUANG",
+    seqDescDebrisBurn: "VÒNG ĐỐT DELTA-V CAM // NÂNG BIÊN AN TOÀN",
     railTitle: "ĐIỀU KHIỂN ĐỘNG LỰC BAY",
     railCamSection: "VA CHẠM & ĐỐT HOHMANN",
     railCorridorSection: "TUYẾN LASER ISL",

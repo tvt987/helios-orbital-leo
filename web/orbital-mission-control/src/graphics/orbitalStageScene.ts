@@ -37,7 +37,19 @@ import {
   createPhotonicIslFilamentMaterial,
   updatePhotonicIslFilamentUniforms,
 } from './orbitalShaders';
+import {
+  createInitialChoreographyPose,
+  createInitialDirectorState,
+  evaluateChoreographyPoseInto,
+  selectActivityPhase,
+  stepActivityDirector,
+  type OrbitalActivityPhase,
+  type OrbitalChoreographyPose,
+  type OrbitalDirectorState,
+} from '../engines/orbitalActivityDirector';
+import { LivingOrbitalActorsRig } from './livingOrbitalActors';
 
+export type { OrbitalActivityPhase };
 export type CameraMode = 'RENDEZVOUS' | 'SHELL' | 'BPLANE' | 'AURORA';
 
 export interface OrbitalSceneState {
@@ -60,11 +72,14 @@ export interface OrbitalSceneState {
   timeWarp: number;
   cameraResetTick: number;
   sunLightingMode: 'TERMINATOR' | 'DAYSIDE' | 'ECLIPSE';
+  activityPhase: OrbitalActivityPhase;
+  activityAutoCycle: boolean;
 }
 
 export interface OrbitalStageCallbacks {
   onClickEllipsoidBurn: () => void;
   onClickShellSatellite: (satId: string) => void;
+  onActivityPhaseChange?: (phase: OrbitalActivityPhase) => void;
   onHudTick?: (fps: number, cpuMs: number, tier: RenderTier, simEpochSec: number) => void;
   onCalloutsFrame?: (pins: ProjectedCalloutPin[]) => void;
   onHoverChange?: (hoveredLabel: string | null) => void;
@@ -227,6 +242,9 @@ export class OrbitalStageController {
   private readonly calloutManager = new HoverCalloutManager();
 
   private state: OrbitalSceneState;
+  private directorState: OrbitalDirectorState;
+  private readonly choreographyPose: OrbitalChoreographyPose;
+  private readonly livingActors: LivingOrbitalActorsRig;
   private simEpochSeconds = 0;
   private burnAnim = 0;
   private heroVisualScale = 1.0;
@@ -343,6 +361,11 @@ export class OrbitalStageController {
     callbacks: OrbitalStageCallbacks,
   ) {
     this.state = initialState;
+    this.directorState = createInitialDirectorState(
+      initialState.activityPhase,
+      initialState.activityAutoCycle,
+    );
+    this.choreographyPose = createInitialChoreographyPose(initialState.activityPhase);
     this.callbacks = callbacks;
     this.simEpochSeconds = initialState.constellation.epochSeconds;
     this.burnAnim = initialState.burnExecuted ? 1.0 : 0.0;
@@ -600,6 +623,16 @@ export class OrbitalStageController {
     this.heroPlumeMesh = plumeMesh;
     this.heroHitboxMesh = hitboxMesh;
     this.scene.add(this.heroSatelliteGroup);
+
+    // 6b. Wave 18 Living World Actors Rig (Flight Director Console + Dragon Spacecraft + Optical Downlink + Burn Ring)
+    this.livingActors = new LivingOrbitalActorsRig({
+      kaptonMat,
+      solarMat,
+      titaniumMat,
+      obsidianMat,
+      carbonMat,
+    });
+    this.scene.add(this.livingActors.root);
 
     // 7. 3D Foster-1992 B-Plane 3-Sigma Covariance Ellipsoid + Kessler Debris Fragment + Hohmann Burn Arc
     const { ellipsoidMesh, coreMesh, debrisMesh, hohmannLine } =
@@ -1212,6 +1245,19 @@ export class OrbitalStageController {
     const prev = this.state;
     this.state = next;
 
+    if (next.activityPhase !== this.directorState.activePhase) {
+      this.directorState = selectActivityPhase(
+        this.directorState,
+        next.activityPhase,
+        next.activityAutoCycle,
+      );
+    } else if (next.activityAutoCycle !== this.directorState.autoCycle) {
+      this.directorState = {
+        ...this.directorState,
+        autoCycle: next.activityAutoCycle,
+      };
+    }
+
     // Update solar illumination intensities & snap sun immediately on lighting/camera transitions
     if (next.sunLightingMode === 'DAYSIDE') {
       this.sunLight.intensity = 4.05;
@@ -1407,10 +1453,16 @@ export class OrbitalStageController {
     const st = this.state;
     const simDt = st.paused || this.reducedMotion ? 0 : dt;
 
-    // Advance orbital epoch smoothly inside Three.js runtime (ZERO React setState per Rule 9!)
+    // Advance orbital epoch & Living World choreography smoothly inside Three.js runtime (ZERO React setState per Rule 9!)
     if (simDt > 0) {
       this.simEpochSeconds = (this.simEpochSeconds + simDt * Math.max(1, st.timeWarp) * 0.35) % 86400;
+      const stepped = stepActivityDirector(this.directorState, simDt);
+      this.directorState = stepped.state;
+      if (stepped.phaseChanged) {
+        this.callbacks.onActivityPhaseChange?.(this.directorState.activePhase);
+      }
     }
+    evaluateChoreographyPoseInto(this.directorState, elapsedSec, dt, this.choreographyPose);
 
     // Smooth CAM burn animation
     const targetBurn = st.burnExecuted ? 1.0 : 0.0;
@@ -1425,14 +1477,16 @@ export class OrbitalStageController {
       pulseRadius: pulseRad,
     });
     updateVolumetricFieldUniforms(this.corridorConeMat, elapsedSec * 0.8);
-    const plumeThrottle = st.burnExecuted
-      ? 0.92 + 0.08 * Math.sin(elapsedSec * 14.0)
-      : 0.22 + 0.05 * Math.sin(elapsedSec * 4.0);
+    const combinedBurn = Math.max(this.burnAnim, this.choreographyPose.debrisBurnStrength);
+    const plumeThrottle =
+      st.burnExecuted || this.choreographyPose.debrisBurnStrength > 0.35
+        ? 0.92 + 0.08 * Math.sin(elapsedSec * 14.0)
+        : 0.22 + 0.05 * Math.sin(elapsedSec * 4.0);
     updateKryptonIonPlumeUniforms(this.ionPlumeMat, elapsedSec, plumeThrottle);
     this.heroPlumeMesh.scale.set(
-      1.0 + this.burnAnim * 0.25,
-      0.48 + this.burnAnim * 0.95,
-      1.0 + this.burnAnim * 0.25,
+      1.0 + combinedBurn * 0.28,
+      0.48 + combinedBurn * 0.98,
+      1.0 + combinedBurn * 0.28,
     );
 
     // Subtle spacecraft solar array sun-tracking articulation
@@ -1468,7 +1522,7 @@ export class OrbitalStageController {
       const pos = eciToSceneInto(
         sat.eciKm,
         c.altitudeKm,
-        isTarget ? this.burnAnim * 0.34 : 0,
+        isTarget ? this.burnAnim * 0.34 + this.choreographyPose.orbitalLiftDelta : 0,
         this.satPosCache[i],
       );
 
@@ -1592,6 +1646,17 @@ export class OrbitalStageController {
     this.heroSatelliteGroup.position.copy(this.heroAnchorPos);
     this.heroSatelliteGroup.quaternion.copy(this.heroQuat);
     this.heroSatelliteGroup.scale.setScalar(this.heroVisualScale);
+
+    // Update Wave 18 Living World Actors Rig (Flight Director Console + Docking Dragon + Optical Downlink + Burn Ring)
+    this.livingActors.update(
+      this.choreographyPose,
+      elapsedSec,
+      this.heroAnchorPos,
+      this.heroQuat,
+      this.heroVisualScale,
+      isCloseCam,
+      st.burnExecuted,
+    );
 
     // Position 3D Foster-1992 Ellipsoid & approaching COSMOS-1408 debris relative to hero RTN frame
     // When burn executes, spacecraft rises radially (+basisY) and phases along-track away from ellipsoid!
@@ -1756,8 +1821,8 @@ export class OrbitalStageController {
 
     if (mode === 'RENDEZVOUS') {
       // Hero Cam #1: Dramatic 3/4 orbital close-to-mid framing of Gold-Kapton satellite + sculpted AESA
-      // fore-deck + Foster 3-sigma ellipsoid floating over the sunlit-to-night-city Earth terminator limb!
-      const dist = 2.48 * zMul;
+      // fore-deck + Living World Flight Director console + Docking Dragon + Foster 3-sigma ellipsoid!
+      const dist = 2.68 * zMul;
       const baseYaw = -0.78 + yaw + Math.sin(elapsedSec * 0.14) * 0.03;
       const basePitch = 0.25 + pitch;
       const cx = Math.sin(baseYaw) * Math.cos(basePitch) * dist;
@@ -1973,6 +2038,7 @@ export class OrbitalStageController {
     window.removeEventListener('scroll', this.onScrollInvalidateBound);
     dom.removeEventListener('wheel', this.onWheelBound);
     this.reducedMotionMql?.removeEventListener?.('change', this.onReducedMotionChange);
+    this.livingActors.dispose();
     this.runtime.dispose();
   }
 }

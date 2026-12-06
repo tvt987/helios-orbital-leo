@@ -319,7 +319,7 @@ input {
 .hero-canvas-frame {
   position: relative;
   width: 100%;
-  height: 650px;
+  height: 608px;
   background: #03060d;
   overflow: hidden;
 }
@@ -499,6 +499,123 @@ input {
   background: rgba(217, 164, 65, 0.2);
   border-color: var(--gold);
   color: var(--gold);
+}
+
+/* Wave 18 Mission Control Living Sequence Director Bar */
+.hud-sequence-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  background: #070d19;
+  border-top: 1px solid var(--hairline);
+  min-width: 0;
+}
+
+.seq-bar-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.seq-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--emerald);
+  box-shadow: 0 0 8px rgba(45, 212, 191, 0.72);
+}
+
+.seq-live-dot.amber {
+  background: #f59e0b;
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.78);
+}
+
+.seq-bar-title {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--gold);
+  white-space: nowrap;
+}
+
+.seq-bar-telemetry {
+  font-size: 9.5px;
+  color: var(--text-secondary);
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.seq-bar-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.seq-phase-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--obsidian);
+  border: 1px solid var(--hairline);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding: 4px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.seq-phase-btn:hover {
+  border-color: var(--gold);
+  color: var(--text-primary);
+}
+
+.seq-phase-btn.active-mint {
+  background: rgba(45, 212, 191, 0.16);
+  border-color: var(--emerald);
+  color: var(--emerald);
+}
+
+.seq-phase-btn.active-amber {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: #f59e0b;
+  color: #fbbf24;
+}
+
+.seq-phase-btn.active-gold {
+  background: rgba(217, 164, 65, 0.18);
+  border-color: var(--gold);
+  color: var(--gold);
+}
+
+.seq-step-num {
+  font-size: 9px;
+  opacity: 0.72;
+}
+
+.seq-auto-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.seq-auto-dot.on {
+  background: var(--gold);
 }
 
 .hero-viewport-footer {
@@ -1371,6 +1488,33 @@ input {
   .hud-ctrl-btn {
     padding: 3px 6px;
     font-size: 9px;
+  }
+  .hud-sequence-bar {
+    padding: 8px;
+    gap: 6px;
+  }
+  .seq-bar-head {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .seq-bar-telemetry {
+    white-space: normal;
+    font-size: 9px;
+  }
+  .seq-bar-controls {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px;
+  }
+  .seq-phase-btn {
+    justify-content: center;
+    font-size: 9.5px;
+    padding: 5px 6px;
+    min-width: 0;
+  }
+  .seq-auto-btn {
+    grid-column: 1 / -1;
   }
   .deep-lab-bar {
     grid-template-columns: repeat(2, minmax(0, 1fr));
