@@ -14,9 +14,10 @@ import type { DeepLabKey } from "./components/OrbitalDeepWorkbench";
 import type { ThreatPreset } from "./components/ConjunctionLabPanel";
 import { COPY, Locale } from "./i18n";
 
-// Rule 5: Strictly 2 lazy bundles (`graphics-aaa` + single `workbench-deep`) -> <= 5 T=0 chunks total!
+// Rule 5: Strictly lazy bundles (`graphics-aaa` + `workbench-deep` + `ProjectDocsDrawer`) -> lean initial bundle!
 const OrbitalScene3D = lazy(() => import("./components/OrbitalScene3D"));
 const OrbitalDeepWorkbench = lazy(() => import("./components/OrbitalDeepWorkbench"));
+const ProjectDocsDrawer = lazy(() => import("./components/ProjectDocsDrawer"));
 
 const QUICK_CORRIDORS: Array<{ label: string; origin: string; dest: string }> = [
   { label: "NYC-TYO", origin: "NYC", dest: "TYO" },
@@ -516,6 +517,10 @@ export const App: React.FC = () => {
           >
             {t.briefExportBtn}
           </button>
+
+          <Suspense fallback={null}>
+            <ProjectDocsDrawer locale={locale} />
+          </Suspense>
 
           <button
             type="button"
