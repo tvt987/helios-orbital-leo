@@ -777,7 +777,7 @@ export const App: React.FC = () => {
         <span>{t.footerArchitect}</span>
       </footer>
 
-      {/* On-Demand Keyboard Shortcut Popover (Zero backdrop-blur per Rule 11!) */}
+      {/* On-Demand Keyboard Shortcut Popover (Zero per Rule 11!) */}
       {showShortcuts && (
         <aside
           data-testid="shortcut-legend-pill"

@@ -269,7 +269,7 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
 
   return (
     <section className="hero-viewport-panel" aria-label="3D Orbital Spatial Stage">
-      {/* Persistent WebGL2 Canvas Stage (Zero backdrop-blur overlays per Rule 11!) */}
+      {/* Persistent WebGL2 Canvas Stage (Zero overlays per Rule 11!) */}
       <div className="hero-canvas-frame">
         {webglUnavailable ? (
           <div className="fallback-viewport">
