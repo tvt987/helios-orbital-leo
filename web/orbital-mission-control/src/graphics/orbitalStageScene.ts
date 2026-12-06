@@ -33,6 +33,10 @@ import {
   type ProjectedCalloutPin,
   type RenderTier,
 } from './index';
+import {
+  createPhotonicIslFilamentMaterial,
+  updatePhotonicIslFilamentUniforms,
+} from './orbitalShaders';
 
 export type CameraMode = 'RENDEZVOUS' | 'SHELL' | 'BPLANE' | 'AURORA';
 
@@ -269,7 +273,10 @@ export class OrbitalStageController {
   private readonly activeRouteGroup = new THREE.Group();
   private readonly fiberArcLine: THREE.Line;
   private readonly photonInstanced: THREE.InstancedMesh;
-  private readonly stationMeshes = new Map<string, THREE.Mesh>();
+  private readonly stationMeshes = new Map<
+    string,
+    { group: THREE.Group; beacon: THREE.Mesh }
+  >();
   private readonly stationMatOrigin: THREE.MeshStandardMaterial;
   private readonly stationMatDest: THREE.MeshStandardMaterial;
   private readonly stationMatBase: THREE.MeshStandardMaterial;
@@ -317,6 +324,8 @@ export class OrbitalStageController {
   private lastShellKey = '';
   private lastRouteKey = '';
   private lastCalloutFrameMs = 0;
+  private lastHoverRaycastMs = 0;
+  private cachedCanvasRect: DOMRect | null = null;
   private reducedMotion = false;
   private readonly reducedMotionMql: MediaQueryList | null;
   private readonly onReducedMotionChange: (e: MediaQueryListEvent) => void;
@@ -326,6 +335,7 @@ export class OrbitalStageController {
   private readonly onPointerMoveBound: (e: PointerEvent) => void;
   private readonly onPointerUpBound: (e: PointerEvent) => void;
   private readonly onWheelBound: (e: WheelEvent) => void;
+  private readonly onScrollInvalidateBound: () => void;
 
   public constructor(
     container: HTMLElement,
@@ -356,6 +366,9 @@ export class OrbitalStageController {
       swiftshaderMinFrameIntervalMs: 145,
       swiftshaderMaxDpr: 1.0,
       preserveDrawingBuffer: false,
+      onResize: () => {
+        this.cachedCanvasRect = null;
+      },
       onHudTick: (fps, cpuMs, tier) => {
         this.callbacks.onHudTick?.(fps, cpuMs, tier, this.simEpochSeconds);
       },
@@ -540,14 +553,8 @@ export class OrbitalStageController {
       metalness: 0.85,
     });
 
-    // Custom Volumetric & Ion Shaders
-    this.laserBeamMat = createVolumetricFieldMaterial({
-      mode: 'streamline-ribbon',
-      primaryColorHex: '#0284c7',
-      accentColorHex: '#38bdf8',
-      opacity: 0.72,
-      additive: true,
-    });
+    // Custom Volumetric, Photonic ISL Filament & Ion Shaders
+    this.laserBeamMat = createPhotonicIslFilamentMaterial('#8be9fd', '#0284c7', 0.92);
     this.activeRouteMat = createVolumetricFieldMaterial({
       mode: 'streamline-ribbon',
       primaryColorHex: '#2dd4bf',
@@ -651,7 +658,9 @@ export class OrbitalStageController {
     const islMat = new THREE.LineBasicMaterial({
       color: 0x38bdf8,
       transparent: true,
-      opacity: 0.24,
+      opacity: 0.36,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
     });
     this.islLineSegments = new THREE.LineSegments(islGeo, islMat);
 
@@ -681,36 +690,59 @@ export class OrbitalStageController {
     this.fiberArcLine = new THREE.Line(fiberGeo, fiberMat);
 
     // Instanced photon pulses racing along the active Dijkstra vacuum laser path
-    const photonGeo = new THREE.SphereGeometry(0.11, 10, 8);
-    const photonMat = new THREE.MeshBasicMaterial({ color: 0x6ee7b7 });
+    const photonGeo = new THREE.OctahedronGeometry(0.085, 1);
+    const photonMat = new THREE.MeshBasicMaterial({
+      color: 0x6ee7b7,
+      transparent: true,
+      opacity: 0.88,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
     this.photonInstanced = new THREE.InstancedMesh(photonGeo, photonMat, PHOTON_PULSE_COUNT);
     this.photonInstanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 
-    // Ground gateway beacons (7 global gateways)
-    const stationGeo = new THREE.SphereGeometry(0.14, 14, 12);
+    // Sculpted metallic/Fresnel Optical Ground/Limb Relay Terminals (7 global gateways — zero plain untextured spheres!)
+    const relayBusGeo = createOctagonBusGeometry(0.062, 0.044);
+    const relayDishGeo = createParabolicDishGeometry(0.056, 0.024);
+    const relayWingGeo = new THREE.BoxGeometry(0.21, 0.008, 0.052);
+    const relayRingGeo = new THREE.TorusGeometry(0.074, 0.011, 8, 20);
     this.stationMatOrigin = new THREE.MeshStandardMaterial({
+      map: titaniumPbr.map,
       color: 0x38bdf8,
       emissive: 0x0ea5e9,
-      emissiveIntensity: 1.6,
-      roughness: 0.25,
+      emissiveIntensity: 1.55,
+      roughness: 0.22,
+      metalness: 0.88,
     });
     this.stationMatDest = new THREE.MeshStandardMaterial({
+      map: kaptonPbr.map,
       color: 0xf0c66e,
       emissive: 0xd9a441,
-      emissiveIntensity: 1.6,
-      roughness: 0.25,
+      emissiveIntensity: 1.55,
+      roughness: 0.22,
+      metalness: 0.88,
     });
     this.stationMatBase = new THREE.MeshStandardMaterial({
-      color: 0x94a3b8,
-      emissive: 0x334155,
-      emissiveIntensity: 0.4,
-      roughness: 0.45,
+      map: titaniumPbr.map,
+      color: 0x38bdf8,
+      emissive: 0x0369a1,
+      emissiveIntensity: 0.72,
+      roughness: 0.28,
+      metalness: 0.86,
     });
 
     STATION_LIST.forEach((st) => {
-      const mesh = new THREE.Mesh(stationGeo, this.stationMatBase);
-      this.shellGroup.add(mesh);
-      this.stationMeshes.set(st.id, mesh);
+      const relayGroup = new THREE.Group();
+      const bus = new THREE.Mesh(relayBusGeo, titaniumMat);
+      const dish = new THREE.Mesh(relayDishGeo, kaptonMat);
+      dish.rotation.x = -Math.PI / 2;
+      dish.position.z = 0.028;
+      const wings = new THREE.Mesh(relayWingGeo, solarMat);
+      const beacon = new THREE.Mesh(relayRingGeo, this.stationMatBase);
+      beacon.position.z = 0.024;
+      relayGroup.add(bus, dish, wings, beacon);
+      this.shellGroup.add(relayGroup);
+      this.stationMeshes.set(st.id, { group: relayGroup, beacon });
     });
 
     this.shellGroup.add(
@@ -741,15 +773,31 @@ export class OrbitalStageController {
     this.onPointerMoveBound = this.handlePointerMove.bind(this);
     this.onPointerUpBound = this.handlePointerUp.bind(this);
     this.onWheelBound = this.handleWheel.bind(this);
+    this.onScrollInvalidateBound = () => {
+      this.cachedCanvasRect = null;
+    };
     const dom = this.runtime.renderer.domElement;
     dom.addEventListener('pointerdown', this.onPointerDownBound);
-    window.addEventListener('pointermove', this.onPointerMoveBound);
-    window.addEventListener('pointerup', this.onPointerUpBound);
+    window.addEventListener('pointermove', this.onPointerMoveBound, { passive: true });
+    window.addEventListener('pointerup', this.onPointerUpBound, { passive: true });
+    window.addEventListener('scroll', this.onScrollInvalidateBound, { passive: true });
     dom.addEventListener('wheel', this.onWheelBound, { passive: false });
 
     // Initial state sync + start render loop
     this.syncStateToScene(initialState);
     this.runtime.start((dt, elapsedSec) => this.onFrame(dt, elapsedSec));
+  }
+
+  public getInspectorHandles(): {
+    scene: THREE.Scene;
+    renderer: THREE.WebGLRenderer;
+    sunLight: THREE.DirectionalLight;
+  } {
+    return {
+      scene: this.scene,
+      renderer: this.runtime.renderer,
+      sunLight: this.sunLight,
+    };
   }
 
   private buildPinpointStarfield(): void {
@@ -982,15 +1030,15 @@ export class OrbitalStageController {
       lens.position.y = 0.095;
       head.add(baffle, lens);
 
-      // Volumetric Sapphire Lasercom Beam (VolumetricFieldGLSL streamline-ribbon!)
-      const beamGeo = new THREE.CylinderGeometry(0.0035, 0.0105, spec.beamLen, 8, 1, true);
+      // Additive Core+Halo Photonic Lasercom Filament (PhotonicIslFilamentGLSL w/ range attenuation!)
+      const beamGeo = new THREE.CylinderGeometry(0.0085, 0.022, spec.beamLen, 12, 1, true);
       beamGeo.translate(0, spec.beamLen * 0.5 + 0.11, 0);
-      // Remap UVs so flow runs cleanly along cylinder height (u = axial, v = radial)
+      // Remap UVs so vUv.x = axial [0 at LCT aperture -> 1 at far range], vUv.y = radial
       const uvAttr = beamGeo.getAttribute('uv');
       for (let k = 0; k < uvAttr.count; k++) {
         const u = uvAttr.getX(k);
         const v = uvAttr.getY(k);
-        uvAttr.setXY(k, v, u);
+        uvAttr.setXY(k, 1.0 - v, u);
       }
       const beamMesh = new THREE.Mesh(beamGeo, this.laserBeamMat);
       head.add(beamMesh);
@@ -1369,8 +1417,8 @@ export class OrbitalStageController {
     this.burnAnim = dampValue(this.burnAnim, targetBurn, 3.6, dt);
     if (Math.abs(targetBurn - this.burnAnim) < 0.002) this.burnAnim = targetBurn;
 
-    // Update volumetric & Krypton Hall-effect ion plume shaders
-    updateVolumetricFieldUniforms(this.laserBeamMat, elapsedSec);
+    // Update photonic ISL filament, volumetric & Krypton Hall-effect ion plume shaders
+    updatePhotonicIslFilamentUniforms(this.laserBeamMat, elapsedSec);
     updateVolumetricFieldUniforms(this.activeRouteMat, elapsedSec * 1.4);
     const pulseRad = st.burnExecuted ? 0.0 : (elapsedSec * 0.45) % 1.2;
     updateVolumetricFieldUniforms(this.fosterEllipsoidMat, elapsedSec, {
@@ -1628,21 +1676,25 @@ export class OrbitalStageController {
     }
     this.catalogDebrisInstanced.instanceMatrix.needsUpdate = true;
 
-    // Update Ground Gateway Stations
+    // Update Sculpted Relay Gateway Terminals (culled in close-up spacecraft orbital inspection!)
     for (const station of STATION_LIST) {
+      const entry = this.stationMeshes.get(station.id);
+      if (!entry) continue;
+      entry.group.visible = !isCloseCam;
+      if (!entry.group.visible) continue;
       const eci = latLonToEci(station.latDeg, station.lonDeg, 0, this.simEpochSeconds);
-      const mesh = this.stationMeshes.get(station.id);
-      if (!mesh) continue;
-      eciToSceneInto(eci, 0, 0, mesh.position);
+      eciToSceneInto(eci, 0, 0.04, entry.group.position);
+      entry.group.lookAt(0, 0, 0);
+      entry.group.rotateY(Math.PI);
       if (station.id === st.originId) {
-        mesh.material = this.stationMatOrigin;
-        mesh.scale.setScalar(1.45);
+        entry.beacon.material = this.stationMatOrigin;
+        entry.group.scale.setScalar(1.32);
       } else if (station.id === st.destinationId) {
-        mesh.material = this.stationMatDest;
-        mesh.scale.setScalar(1.45);
+        entry.beacon.material = this.stationMatDest;
+        entry.group.scale.setScalar(1.32);
       } else {
-        mesh.material = this.stationMatBase;
-        mesh.scale.setScalar(0.85);
+        entry.beacon.material = this.stationMatBase;
+        entry.group.scale.setScalar(0.88);
       }
     }
 
@@ -1673,10 +1725,10 @@ export class OrbitalStageController {
 
     // Project active hover/selected 3D callout pins (direct DOM callback, zero setState!)
     const nowMs = performance.now();
-    if (this.callbacks.onCalloutsFrame && nowMs - this.lastCalloutFrameMs >= 60) {
+    if (this.callbacks.onCalloutsFrame && nowMs - this.lastCalloutFrameMs >= 90) {
       this.lastCalloutFrameMs = nowMs;
       this.refreshCalloutMetadata();
-      const rect = this.runtime.renderer.domElement.getBoundingClientRect();
+      const rect = this.getCanvasRect();
       const pins = this.calloutManager.projectVisiblePins(
         this.calloutAnchors,
         {
@@ -1780,11 +1832,18 @@ export class OrbitalStageController {
     this.camera.lookAt(this.camState.currentLook);
   }
 
+  private getCanvasRect(): DOMRect {
+    if (!this.cachedCanvasRect) {
+      this.cachedCanvasRect = this.runtime.renderer.domElement.getBoundingClientRect();
+    }
+    return this.cachedCanvasRect;
+  }
+
   private raycastAtClientPoint(clientX: number, clientY: number): {
     kind: 'ELLIPSOID' | 'SPACECRAFT' | 'SHELL_SAT' | null;
     satId?: string;
   } {
-    const rect = this.runtime.renderer.domElement.getBoundingClientRect();
+    const rect = this.getCanvasRect();
     if (
       clientX < rect.left ||
       clientX > rect.right ||
@@ -1827,6 +1886,7 @@ export class OrbitalStageController {
 
   private handlePointerDown(e: PointerEvent): void {
     this.camState.isDragging = true;
+    this.cachedCanvasRect = null;
     this.camState.downX = e.clientX;
     this.camState.downY = e.clientY;
     this.camState.lastX = e.clientX;
@@ -1847,15 +1907,21 @@ export class OrbitalStageController {
       return;
     }
 
+    const now = performance.now();
+    if (now - this.lastHoverRaycastMs < 46) {
+      return;
+    }
+    this.lastHoverRaycastMs = now;
+
     // Hover feedback (only notify when target changes — zero continuous React churn)
     const hit = this.raycastAtClientPoint(e.clientX, e.clientY);
     const nextHover =
       hit.kind === 'SHELL_SAT' ? hit.satId ?? null : hit.kind;
     this.hoveredTarget = nextHover;
-    const dom = this.runtime.renderer.domElement;
-    dom.style.cursor = nextHover ? 'pointer' : 'grab';
     if (nextHover !== this.lastHoverString) {
       this.lastHoverString = nextHover;
+      const dom = this.runtime.renderer.domElement;
+      dom.style.cursor = nextHover ? 'pointer' : 'grab';
       this.callbacks.onHoverChange?.(nextHover);
     }
   }
@@ -1904,6 +1970,7 @@ export class OrbitalStageController {
     dom.removeEventListener('pointerdown', this.onPointerDownBound);
     window.removeEventListener('pointermove', this.onPointerMoveBound);
     window.removeEventListener('pointerup', this.onPointerUpBound);
+    window.removeEventListener('scroll', this.onScrollInvalidateBound);
     dom.removeEventListener('wheel', this.onWheelBound);
     this.reducedMotionMql?.removeEventListener?.('change', this.onReducedMotionChange);
     this.runtime.dispose();

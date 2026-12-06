@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useMemo, useState } from "react";
+import React, { Suspense, lazy, startTransition, useDeferredValue, useEffect, useMemo, useState } from "react";
 import {
   assessConjunctionAndAvoidance,
   buildMissionRiskDossier,
@@ -88,6 +88,53 @@ export const App: React.FC = () => {
   const [cloudCoverPct, setCloudCoverPct] = useState<number>(35);
   const [bandwidthMhz, setBandwidthMhz] = useState<number>(500);
   const [siteDiversityActive, setSiteDiversityActive] = useState<boolean>(false);
+  const [replayCopied, setReplayCopied] = useState<boolean>(false);
+
+  const defAltitudeKm = useDeferredValue(altitudeKm);
+  const defInclinationDeg = useDeferredValue(inclinationDeg);
+  const defKpIndex = useDeferredValue(kpIndex);
+  const defF107Sfu = useDeferredValue(f107Sfu);
+  const defMissRadialM = useDeferredValue(missRadialM);
+  const defMissIntrackM = useDeferredValue(missIntrackM);
+  const defDeltaAltitudeKm = useDeferredValue(deltaAltitudeKm);
+  const defRainRateMmHr = useDeferredValue(rainRateMmHr);
+  const defCloudCoverPct = useDeferredValue(cloudCoverPct);
+  const defElevationDeg = useDeferredValue(elevationDeg);
+
+  useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent("tvt:pause-bg-webgl", { detail: { paused: showShortcuts } }),
+    );
+  }, [showShortcuts]);
+
+  useEffect(() => {
+    const search = window.location.search;
+    if (!search.includes("replay=")) return;
+    const token = new URLSearchParams(search).get("replay");
+    if (!token) return;
+    let cancelled = false;
+    void import("./tools/deterministicReplayCodec").then(async (mod) => {
+      const res = await mod.decodeAndVerifyReplayToken(token);
+      if (cancelled || !res.valid || !res.payload || res.payload.appId !== "helios-orbital-leo") {
+        return;
+      }
+      const p = res.payload.params;
+      startTransition(() => {
+        if (typeof p.altitudeKm === "number") setAltitudeKm(p.altitudeKm);
+        if (typeof p.inclinationDeg === "number") setInclinationDeg(p.inclinationDeg);
+        if (typeof p.kpIndex === "number") setKpIndex(p.kpIndex);
+        if (typeof p.missRadialM === "number") setMissRadialM(p.missRadialM);
+        if (typeof p.missIntrackM === "number") setMissIntrackM(p.missIntrackM);
+        if (typeof p.deltaAltitudeKm === "number") setDeltaAltitudeKm(p.deltaAltitudeKm);
+        if (typeof p.burnExecuted === "boolean") setBurnExecuted(p.burnExecuted);
+        if (typeof p.originId === "string") setOriginId(p.originId);
+        if (typeof p.destinationId === "string") setDestinationId(p.destinationId);
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const totalSats = numPlanes * satsPerPlane;
 
@@ -142,24 +189,24 @@ export const App: React.FC = () => {
 
   const constellationConfig = useMemo(
     () => ({
-      altitudeKm,
-      inclinationDeg,
+      altitudeKm: defAltitudeKm,
+      inclinationDeg: defInclinationDeg,
       totalSats,
       numPlanes,
       phasingFactor: 1,
       epochSeconds: 0,
       maneuveredSatId: burnExecuted ? safeTargetSatId : null,
-      maneuverDeltaAltKm: burnExecuted ? deltaAltitudeKm : 0,
+      maneuverDeltaAltKm: burnExecuted ? defDeltaAltitudeKm : 0,
       excludedSatIds: severedSatIds,
     }),
     [
-      altitudeKm,
-      inclinationDeg,
+      defAltitudeKm,
+      defInclinationDeg,
       totalSats,
       numPlanes,
       burnExecuted,
       safeTargetSatId,
-      deltaAltitudeKm,
+      defDeltaAltitudeKm,
       severedSatIds,
     ],
   );
@@ -170,8 +217,8 @@ export const App: React.FC = () => {
   );
 
   const j2Rates = useMemo(
-    () => computeJ2SecularRates(altitudeKm, inclinationDeg, 0.0),
-    [altitudeKm, inclinationDeg],
+    () => computeJ2SecularRates(defAltitudeKm, defInclinationDeg, 0.0),
+    [defAltitudeKm, defInclinationDeg],
   );
 
   const routing = useMemo(() => {
@@ -202,14 +249,14 @@ export const App: React.FC = () => {
       assessConjunctionAndAvoidance({
         satId: safeTargetSatId,
         debrisId,
-        altitudeKm,
-        missRadialM,
-        missIntrackM,
+        altitudeKm: defAltitudeKm,
+        missRadialM: defMissRadialM,
+        missIntrackM: defMissIntrackM,
         hardBodyRadiusM,
         sigmaRadialM: 45.0,
         sigmaIntrackM: 120.0,
         relativeVelocityKmS,
-        deltaAltitudeKm,
+        deltaAltitudeKm: defDeltaAltitudeKm,
         leadOrbits,
         wetMassKg,
         ispS,
@@ -217,12 +264,12 @@ export const App: React.FC = () => {
     [
       safeTargetSatId,
       debrisId,
-      altitudeKm,
-      missRadialM,
-      missIntrackM,
+      defAltitudeKm,
+      defMissRadialM,
+      defMissIntrackM,
       hardBodyRadiusM,
       relativeVelocityKmS,
-      deltaAltitudeKm,
+      defDeltaAltitudeKm,
       leadOrbits,
       wetMassKg,
       ispS,
@@ -232,9 +279,9 @@ export const App: React.FC = () => {
   const solarKessler = useMemo(
     () =>
       simulateSolarDragAndKessler({
-        altitudeKm,
-        f107Sfu,
-        kpIndex,
+        altitudeKm: defAltitudeKm,
+        f107Sfu: defF107Sfu,
+        kpIndex: defKpIndex,
         ballisticCoeffKgM2: ballisticCoeff,
         wetMassKg,
         ispS,
@@ -244,9 +291,9 @@ export const App: React.FC = () => {
         launchCadencePerYear: launchCadence,
       }),
     [
-      altitudeKm,
-      f107Sfu,
-      kpIndex,
+      defAltitudeKm,
+      defF107Sfu,
+      defKpIndex,
       ballisticCoeff,
       wetMassKg,
       ispS,
@@ -260,20 +307,20 @@ export const App: React.FC = () => {
   const linkBudget = useMemo(
     () =>
       computeLinkBudget({
-        altitudeKm,
-        elevationDeg,
+        altitudeKm: defAltitudeKm,
+        elevationDeg: defElevationDeg,
         carrierFreqGhz,
-        rainRateMmHr,
-        cloudCoverPct,
+        rainRateMmHr: defRainRateMmHr,
+        cloudCoverPct: defCloudCoverPct,
         bandwidthMhz,
         siteDiversityActive,
       }),
     [
-      altitudeKm,
-      elevationDeg,
+      defAltitudeKm,
+      defElevationDeg,
       carrierFreqGhz,
-      rainRateMmHr,
-      cloudCoverPct,
+      defRainRateMmHr,
+      defCloudCoverPct,
       bandwidthMhz,
       siteDiversityActive,
     ],
@@ -410,6 +457,39 @@ export const App: React.FC = () => {
               VI
             </button>
           </div>
+
+          <button
+            type="button"
+            className="hud-btn"
+            onClick={async () => {
+              const mod = await import("./tools/deterministicReplayCodec");
+              const { token } = await mod.encodeReplayToken({
+                appId: "helios-orbital-leo",
+                seed: 1408,
+                stepCount: 1,
+                params: {
+                  altitudeKm,
+                  inclinationDeg,
+                  kpIndex,
+                  missRadialM,
+                  missIntrackM,
+                  deltaAltitudeKm,
+                  burnExecuted,
+                  originId,
+                  destinationId,
+                },
+              });
+              const nextUrl = `${window.location.pathname}?replay=${encodeURIComponent(token)}`;
+              window.history.replaceState(null, "", nextUrl);
+              if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(window.location.href).catch(() => undefined);
+              }
+              setReplayCopied(true);
+              window.setTimeout(() => setReplayCopied(false), 1600);
+            }}
+          >
+            {replayCopied ? "CDM COPIED" : "CDM REPLAY"}
+          </button>
 
           <button
             type="button"

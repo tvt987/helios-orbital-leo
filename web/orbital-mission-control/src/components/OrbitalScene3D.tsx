@@ -99,6 +99,14 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
   const calloutBBadgeRef = useRef<HTMLSpanElement | null>(null);
 
   const [webglUnavailable, setWebglUnavailable] = useState(false);
+  const [shaderInspectorOpen, setShaderInspectorOpen] = useState(false);
+  const inspectorRef = useRef<{
+    mountHud: (container: HTMLElement) => HTMLElement | null;
+    unmountHud: () => void;
+    apply: () => boolean;
+    dispose: () => void;
+    recordFrame: (cpuWorkMs: number) => unknown;
+  } | null>(null);
 
   const callbacksRef = useRef({
     onClickEllipsoidBurn,
@@ -164,6 +172,10 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
         onClickEllipsoidBurn: () => callbacksRef.current.onClickEllipsoidBurn(),
         onClickShellSatellite: (satId) => callbacksRef.current.onClickShellSatellite(satId),
         onHudTick: (fps, cpuMs, tier, simEpochSec) => {
+          if (inspectorRef.current) {
+            inspectorRef.current.apply();
+            inspectorRef.current.recordFrame(cpuMs);
+          }
           if (fpsRef.current) {
             const tierLabel = tier === "high-gpu" ? "GPU" : "SW";
             fpsRef.current.textContent = `${Math.min(60, Math.round(fps))} FPS · ${cpuMs.toFixed(1)}ms | ${tierLabel}`;
@@ -208,6 +220,8 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
     }
 
     return () => {
+      inspectorRef.current?.dispose();
+      inspectorRef.current = null;
       controllerRef.current?.dispose();
       controllerRef.current = null;
     };
@@ -418,6 +432,36 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
             </button>
             <button type="button" className="hud-ctrl-btn" onClick={handleCapturePng}>
               PNG
+            </button>
+            <button
+              type="button"
+              className={`hud-ctrl-btn ${shaderInspectorOpen ? "active" : ""}`}
+              onClick={async () => {
+                const ctrl = controllerRef.current;
+                const host = mountRef.current?.parentElement;
+                if (!ctrl || !host) return;
+                if (!inspectorRef.current) {
+                  const mod = await import("../tools/liveShaderMaterialInspector");
+                  const handles = ctrl.getInspectorHandles();
+                  inspectorRef.current = new mod.LiveShaderMaterialInspector({
+                    scene: handles.scene,
+                    renderer: handles.renderer,
+                    sunLight: handles.sunLight,
+                    hudOffsetBottomPx: 54,
+                  });
+                }
+                const inst = inspectorRef.current;
+                if (!inst) return;
+                if (shaderInspectorOpen) {
+                  inst.unmountHud();
+                  setShaderInspectorOpen(false);
+                } else {
+                  inst.mountHud(host);
+                  setShaderInspectorOpen(true);
+                }
+              }}
+            >
+              SHADER
             </button>
           </div>
         </div>

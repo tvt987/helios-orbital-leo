@@ -21,6 +21,9 @@ export default defineConfig({
           if (n.includes("/node_modules/three/")) {
             return "three";
           }
+          if (n.includes("/src/tools/")) {
+            return "orbital-wave13-tools";
+          }
           if (
             n.includes("/src/graphics/") ||
             n.includes("/src/components/OrbitalScene3D")

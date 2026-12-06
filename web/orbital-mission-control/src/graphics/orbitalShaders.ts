@@ -61,24 +61,26 @@ export const ORBITAL_EARTH_HORIZON_FRAGMENT_SHADER = /* glsl */ `
     vec3 L = normalize(uSunDirection);
 
     float ndotv = max(dot(N, V), 0.0);
-    // Concentrate Rayleigh scattering strictly along the curved atmospheric limb (never wash out interior disk!)
-    float fresnel = pow(1.0 - ndotv, 6.2);
-    float crispRim = pow(1.0 - ndotv, 10.5);
+    // Multi-scale Rayleigh optical depth strictly along the curved atmospheric limb
+    float fresnel = pow(1.0 - ndotv, 5.4);
+    float crispRim = pow(1.0 - ndotv, 11.5);
+    float stratLine = pow(1.0 - ndotv, 18.0);
 
-    // Sunlit Rayleigh scattering vs golden terminator refraction
+    // Sunlit Rayleigh scattering vs Chappuis golden-amber terminator refraction
     float sunDot = dot(N, L);
     float dayMask = smoothstep(-0.14, 0.28, sunDot);
-    float terminatorBand = exp(-pow((sunDot + 0.02) * 7.5, 2.0));
+    float terminatorBand = exp(-pow((sunDot + 0.02) * 8.2, 2.0));
 
-    vec3 rayleighDay = vec3(0.06, 0.44, 0.96);
-    vec3 rayleighZenith = vec3(0.24, 0.74, 1.00);
-    vec3 terminatorGold = vec3(0.95, 0.40, 0.12);
-    vec3 nightAirglow = vec3(0.02, 0.08, 0.18);
+    vec3 rayleighDay = vec3(0.05, 0.48, 0.98);
+    vec3 rayleighZenith = vec3(0.38, 0.86, 1.00);
+    vec3 terminatorGold = vec3(0.98, 0.44, 0.14);
+    vec3 nightAirglow = vec3(0.02, 0.09, 0.22);
 
     vec3 scatterCol = mix(nightAirglow, mix(rayleighDay, rayleighZenith, crispRim), dayMask);
-    scatterCol += terminatorGold * terminatorBand * (0.28 + 0.55 * fresnel);
+    scatterCol += vec3(0.55, 0.90, 1.00) * stratLine * (0.25 + 0.75 * dayMask);
+    scatterCol += terminatorGold * terminatorBand * (0.34 + 0.62 * fresnel);
 
-    float rayleighAlpha = fresnel * (0.10 + 0.58 * dayMask + 0.32 * terminatorBand) * uAtmosphereIntensity;
+    float rayleighAlpha = (fresnel * (0.12 + 0.62 * dayMask + 0.36 * terminatorBand) + stratLine * 0.28) * uAtmosphereIntensity;
 
     // NOAA Kp-coupled Emerald-Violet Geomagnetic Aurora Curtain (2-octave ribbon along magnetic polar oval)
     vec3 dir = normalize(vLocalDir);
@@ -289,23 +291,35 @@ export const EARTH_TERMINATOR_FRAGMENT_SHADER = /* glsl */ `
     vec3 cloudDay = vec3(0.76, 0.82, 0.90) * (0.015 + diffuse * 0.86) + vec3(0.92, 0.38, 0.12) * twilight * 0.28;
     vec3 color = mix(litSurface, cloudDay, clouds * 0.48);
 
-    // Subtle Rayleigh sapphire horizon rim + warm amber terminator band
-    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 5.2);
-    color += vec3(0.08, 0.42, 0.92) * fresnel * (0.06 + 0.52 * smoothstep(-0.16, 0.34, sunDot));
-    color += vec3(0.92, 0.34, 0.10) * twilight * (0.14 + 0.36 * fresnel);
+    // Crisp Rayleigh sapphire horizon rim + warm amber terminator refraction
+    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 4.8);
+    float rimFine = pow(1.0 - max(dot(N, V), 0.0), 11.0);
+    color += vec3(0.09, 0.48, 0.98) * (fresnel * 0.52 + rimFine * 0.36) * (0.08 + 0.62 * smoothstep(-0.16, 0.34, sunDot));
+    color += vec3(0.95, 0.38, 0.12) * twilight * (0.16 + 0.42 * fresnel);
 
-    // High-Frequency Pinpoint Golden-Amber Metropolitan City Lights & Orbital Highway Filaments
-    float metroRegion = smoothstep(0.38, 0.72, fbm2(sphereUv * 5.2));
-    float cityClusters = vnoise(sphereUv * 88.0) * vnoise(sphereUv * 165.0 + vec2(7.3, 2.9));
-    float pinpointSparks = smoothstep(0.56, 0.86, cityClusters);
-    float fineDots = smoothstep(0.66, 0.92, vnoise(sphereUv * 240.0 + vec2(1.4, 5.8)));
-    float highwayNet = smoothstep(0.76, 0.94, vnoise(sphereUv * 125.0)) * metroRegion * 0.45;
-    float landCityWeight = smoothstep(0.49, 0.60, landHeight) * (1.0 - iceMask) * (1.0 - clouds * 0.65);
-    float metroBelt = 0.55 + 0.45 * exp(-pow((lat - 0.50) / 0.62, 2.0));
-    vec3 cityAmber = vec3(1.00, 0.62, 0.18);
-    vec3 cityHotGold = vec3(1.00, 0.86, 0.52);
-    float urbanField = (pinpointSparks * (0.55 + 0.85 * metroRegion) + fineDots * metroRegion * 0.85 + highwayNet) * landCityWeight;
-    color += mix(cityAmber, cityHotGold, fineDots) * urbanField * metroBelt * nightMask * 1.45;
+    // Fine Pinpoint Metropolitan Constellations & Coastal Highway Filaments (zero magnified noise blotches!)
+    float coastProx = exp(-pow((landHeight - 0.60) / 0.11, 2.0));
+    float metroRegion = smoothstep(0.42, 0.74, fbm2(sphereUv * 6.4)) * (0.52 + 0.78 * coastProx);
+
+    vec2 cellMajor = sphereUv * 285.0;
+    vec2 idMajor = floor(cellMajor);
+    vec2 fMajor = fract(cellMajor) - vec2(0.22 + 0.56 * hash21(idMajor), 0.22 + 0.56 * hash21(idMajor + vec2(19.7, 7.3)));
+    float majorSeed = hash21(idMajor + vec2(41.2, 13.8));
+    float majorSpark = exp(-dot(fMajor, fMajor) * 28.0) * smoothstep(0.58, 0.96, majorSeed);
+
+    vec2 cellMinor = sphereUv * 520.0 + vec2(3.7, 9.1);
+    vec2 idMinor = floor(cellMinor);
+    vec2 fMinor = fract(cellMinor) - vec2(0.20 + 0.60 * hash21(idMinor), 0.20 + 0.60 * hash21(idMinor + vec2(11.3, 29.4)));
+    float minorSeed = hash21(idMinor + vec2(5.9, 63.1));
+    float minorSpark = exp(-dot(fMinor, fMinor) * 34.0) * smoothstep(0.68, 0.98, minorSeed);
+
+    float corridorFilament = smoothstep(0.86, 0.975, vnoise(sphereUv * 195.0)) * metroRegion * 0.26;
+    float landCityWeight = smoothstep(0.53, 0.60, landHeight) * (1.0 - iceMask) * (1.0 - clouds * 0.72);
+    float metroBelt = 0.52 + 0.48 * exp(-pow((lat - 0.48) / 0.64, 2.0));
+    vec3 cityAmber = vec3(1.00, 0.58, 0.16);
+    vec3 cityHotGold = vec3(1.00, 0.90, 0.62);
+    float urbanPinpoints = (majorSpark * (0.45 + 1.15 * metroRegion) + minorSpark * metroRegion * 0.95 + corridorFilament) * landCityWeight;
+    color += mix(cityAmber, cityHotGold, clamp(majorSpark * 1.1, 0.0, 1.0)) * urbanPinpoints * metroBelt * nightMask * 1.65;
 
     // Subtle polar auroral surface bounce strictly at high magnetic latitudes
     float kpNorm = clamp(uKpIndex / 9.0, 0.0, 1.0);
@@ -427,4 +441,90 @@ export function updateKryptonIonPlumeUniforms(
 ): void {
   mat.uniforms.uTime.value = timeSec;
   mat.uniforms.uBurnIntensity.value = burnIntensity;
+}
+
+// ---------------------------------------------------------------------------
+// 4. PhotonicIslFilamentGLSL
+// Coherent 1550 nm Optical Inter-Satellite Link (ISL) additive core + halo
+// laser filament shader with smooth exponential range attenuation (zero opaque white rods!).
+// ---------------------------------------------------------------------------
+
+export const PHOTONIC_ISL_FILAMENT_VERTEX_SHADER = /* glsl */ `
+  varying vec2 vUv;
+  varying vec3 vWorldPos;
+  varying vec3 vWorldNormal;
+
+  void main() {
+    vUv = uv;
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
+    vWorldNormal = normalize(mat3(modelMatrix) * normal);
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+export const PHOTONIC_ISL_FILAMENT_FRAGMENT_SHADER = /* glsl */ `
+  uniform float uTime;
+  uniform vec3 uCoreColor;
+  uniform vec3 uHaloColor;
+  uniform float uIntensity;
+
+  varying vec2 vUv;
+  varying vec3 vWorldPos;
+  varying vec3 vWorldNormal;
+
+  void main() {
+    // vUv.x = axial progress [0 at LCT aperture -> 1 at far range]
+    float axial = clamp(vUv.x, 0.0, 1.0);
+    vec3 N = normalize(vWorldNormal);
+    vec3 V = normalize(cameraPosition - vWorldPos);
+    float ndotv = clamp(abs(dot(N, V)), 0.0, 1.0);
+
+    // Coherent Gaussian laser core + wide photonic scattering halo
+    float core = pow(ndotv, 6.2);
+    float halo = pow(ndotv, 1.45) * 0.42;
+
+    // Exponential range attenuation + aperture launch taper
+    float rangeAtten = exp(-axial * 2.25) * (1.0 - smoothstep(0.74, 1.0, axial)) * smoothstep(0.0, 0.03, axial);
+
+    // Subtle coherent 100 Gbps optical packet modulation
+    float carrier = 0.86 + 0.14 * sin(axial * 34.0 - uTime * 13.0);
+
+    vec3 col = uHaloColor * halo + uCoreColor * core * 1.15;
+    float alpha = clamp((halo + core) * rangeAtten * carrier * uIntensity, 0.0, 0.92);
+
+    gl_FragColor = vec4(col * rangeAtten * carrier * uIntensity, alpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+export function createPhotonicIslFilamentMaterial(
+  coreHex = '#7dd3fc',
+  haloHex = '#0284c7',
+  intensity = 0.88,
+): THREE.ShaderMaterial {
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.FrontSide,
+    blending: THREE.AdditiveBlending,
+    vertexShader: PHOTONIC_ISL_FILAMENT_VERTEX_SHADER,
+    fragmentShader: PHOTONIC_ISL_FILAMENT_FRAGMENT_SHADER,
+    uniforms: {
+      uTime: { value: 0 },
+      uCoreColor: { value: new THREE.Color(coreHex) },
+      uHaloColor: { value: new THREE.Color(haloHex) },
+      uIntensity: { value: intensity },
+    },
+  });
+  mat.userData.tvtCustomShader = 'PhotonicIslFilamentGLSL';
+  return mat;
+}
+
+export function updatePhotonicIslFilamentUniforms(
+  mat: THREE.ShaderMaterial,
+  timeSec: number,
+): void {
+  mat.uniforms.uTime.value = timeSec;
 }

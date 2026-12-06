@@ -83,6 +83,7 @@ describe("Wave 11 AAA Field-Hardening & Smoothness Regression Guards", () => {
     expect(shaders).toContain("OrbitalEarthHorizonGLSL");
     expect(shaders).toContain("EarthTerminatorSurfaceGLSL");
     expect(shaders).toContain("KryptonIonPlumeGLSL");
+    expect(shaders).toContain("PhotonicIslFilamentGLSL");
     expect(pbr).toContain("gold-kapton-mli");
     expect(pbr).toContain("solar-photovoltaic-array");
     expect(pbr).toContain("0.65");
@@ -116,5 +117,24 @@ describe("Wave 11 AAA Field-Hardening & Smoothness Regression Guards", () => {
     expect(css).not.toContain("scroll-behavior: smooth");
     expect(sceneComp).toContain('aria-label="Zoom In"');
     expect(sceneComp).toContain('aria-label="Zoom Out"');
+  });
+
+  it("verifies Wave 13 signed CCSDS CDM replay codec and iGPU/dGPU DPR caps", async () => {
+    const { detectRenderTier } = await import("../graphics/studioStageRuntime");
+    expect(detectRenderTier(null).tier).toBe("balanced-swiftshader");
+
+    const { encodeReplayToken, decodeAndVerifyReplayToken } = await import(
+      "../tools/deterministicReplayCodec"
+    );
+    const { token } = await encodeReplayToken({
+      appId: "helios-orbital-leo",
+      seed: 1408,
+      stepCount: 1,
+      params: { altitudeKm: 550, kpIndex: 6.5, burnExecuted: true },
+    });
+    const decoded = await decodeAndVerifyReplayToken(token);
+    expect(decoded.valid).toBe(true);
+    expect(decoded.payload?.appId).toBe("helios-orbital-leo");
+    expect(decoded.payload?.params.kpIndex).toBe(6.5);
   });
 });
