@@ -238,15 +238,15 @@ describe("Wave 19A+D Zero-Lag Hardening, Guided Cinematic Tour & Procedural Web 
 
   it("glides deterministically through all 4 Guided Cinematic Camera Tour stops with clamped dt and zero allocations", () => {
     expect(GUIDED_TOUR_STOPS).toEqual([
-      "FLIGHT_DESK",
+      "MEV_SERVICING",
       "WALKER_SHELL",
       "OPTICAL_ISL",
       "GROUND_PASS",
     ]);
-    expect(getNextTourStop("FLIGHT_DESK")).toBe("WALKER_SHELL");
+    expect(getNextTourStop("MEV_SERVICING")).toBe("WALKER_SHELL");
     expect(getNextTourStop("WALKER_SHELL")).toBe("OPTICAL_ISL");
     expect(getNextTourStop("OPTICAL_ISL")).toBe("GROUND_PASS");
-    expect(getNextTourStop("GROUND_PASS")).toBe("FLIGHT_DESK");
+    expect(getNextTourStop("GROUND_PASS")).toBe("MEV_SERVICING");
 
     expect(smootherstep(-0.5)).toBe(0);
     expect(smootherstep(0)).toBe(0);
@@ -256,7 +256,7 @@ describe("Wave 19A+D Zero-Lag Hardening, Guided Cinematic Tour & Procedural Web 
 
     let state = createInitialTourState();
     expect(state.active).toBe(false);
-    expect(state.stopId).toBe("FLIGHT_DESK");
+    expect(state.stopId).toBe("MEV_SERVICING");
 
     // Stepping while inactive is a strict no-op
     expect(stepGuidedTour(state, 0.05)).toEqual({ state, stopChanged: false });
@@ -270,12 +270,12 @@ describe("Wave 19A+D Zero-Lag Hardening, Guided Cinematic Tour & Procedural Web 
     expect(spike.stopChanged).toBe(false);
     expect(spike.state.stopElapsedSec).toBeCloseTo(0.05, 6);
 
-    // Cycle cleanly through all 4 stops and wrap back to FLIGHT_DESK
-    state = startGuidedTour(createInitialTourState(), "FLIGHT_DESK");
+    // Cycle cleanly through all 4 stops and wrap back to MEV_SERVICING
+    state = startGuidedTour(createInitialTourState(), "MEV_SERVICING");
     const visited: string[] = [state.stopId];
-    const pose = createInitialTourPose("FLIGHT_DESK");
+    const pose = createInitialTourPose("MEV_SERVICING");
 
-    const steps = Math.ceil((GUIDED_TOUR_SPECS.FLIGHT_DESK.durationSec * 4) / 0.05) + 4;
+    const steps = Math.ceil((GUIDED_TOUR_SPECS.MEV_SERVICING.durationSec * 4) / 0.05) + 4;
     for (let i = 0; i < steps; i++) {
       const res = stepGuidedTour(state, 0.05);
       state = res.state;
@@ -289,15 +289,15 @@ describe("Wave 19A+D Zero-Lag Hardening, Guided Cinematic Tour & Procedural Web 
     }
 
     expect(visited).toEqual([
-      "FLIGHT_DESK",
+      "MEV_SERVICING",
       "WALKER_SHELL",
       "OPTICAL_ISL",
       "GROUND_PASS",
-      "FLIGHT_DESK",
+      "MEV_SERVICING",
     ]);
 
     // Verify close-up vs global framing flags across the 4 stops
-    expect(getTourStopSpec("FLIGHT_DESK").isCloseCam).toBe(true);
+    expect(getTourStopSpec("MEV_SERVICING").isCloseCam).toBe(true);
     expect(getTourStopSpec("WALKER_SHELL").isCloseCam).toBe(false);
     expect(getTourStopSpec("OPTICAL_ISL").isCloseCam).toBe(true);
     expect(getTourStopSpec("GROUND_PASS").isCloseCam).toBe(false);

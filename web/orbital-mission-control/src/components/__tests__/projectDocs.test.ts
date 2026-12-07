@@ -42,9 +42,11 @@ describe("Wave 18 Project Documentation Dossier & Interactive Docs Reader", () =
     expect(overview).toContain("Walker-Delta");
     expect(overview).toContain("Optical ISL");
     expect(overview).toContain("Foster-1992");
-    expect(overview).toContain("Dragon");
+    expect(overview).toContain("MEV-3");
+    expect(overview).toContain("Canadarm-3");
 
-    expect(guide).toContain("Flight Director");
+    expect(guide).toContain("MEV-3");
+    expect(guide).toContain("Canadarm-3");
     expect(guide).toContain("DOCKING_LOCK");
     expect(guide).toContain("SOLAR_DEPLOY");
     expect(guide).toContain("DEBRIS_BURN");

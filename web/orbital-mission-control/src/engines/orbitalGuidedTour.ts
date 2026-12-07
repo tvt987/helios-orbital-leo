@@ -1,5 +1,5 @@
 export type TourStopId =
-  | "FLIGHT_DESK"
+  | "MEV_SERVICING"
   | "WALKER_SHELL"
   | "OPTICAL_ISL"
   | "GROUND_PASS";
@@ -19,25 +19,25 @@ export interface GuidedTourStopSpec {
 }
 
 export const GUIDED_TOUR_STOPS: readonly TourStopId[] = [
-  "FLIGHT_DESK",
+  "MEV_SERVICING",
   "WALKER_SHELL",
   "OPTICAL_ISL",
   "GROUND_PASS",
 ] as const;
 
 export const GUIDED_TOUR_SPECS: Readonly<Record<TourStopId, GuidedTourStopSpec>> = {
-  FLIGHT_DESK: {
-    id: "FLIGHT_DESK",
+  MEV_SERVICING: {
+    id: "MEV_SERVICING",
     index: 0,
     stepCode: "01",
     durationSec: 5.5,
     isCloseCam: true,
     showIslOverlay: false,
-    // Intimate foreground over-console framing of Flight Director + Holographic Orbit Desk + Dragon
-    camStart: [-1.18, 0.56, 2.12],
-    camEnd: [-0.88, 0.48, 2.24],
-    lookStart: [-0.54, 0.14, 0.52],
-    lookEnd: [-0.22, 0.08, 0.36],
+    // Hero 3/4 broadside close-up of MEV-3 Servicing Tug, Canadarm-3 Grapple Arm, Cryo Lines, Gold-MLI Bus & Interceptor
+    camStart: [-1.42, 0.52, 1.56],
+    camEnd: [-1.14, 0.44, 1.74],
+    lookStart: [0.06, -0.02, 0.48],
+    lookEnd: [0.16, 0.0, 0.5],
   },
   WALKER_SHELL: {
     id: "WALKER_SHELL",
@@ -59,11 +59,11 @@ export const GUIDED_TOUR_SPECS: Readonly<Record<TourStopId, GuidedTourStopSpec>>
     durationSec: 5.5,
     isCloseCam: true,
     showIslOverlay: false,
-    // High dorsal-starboard 3/4 glide across the 4 gimbaled LCT optical lasercom beams & emerald downlink
+    // High dorsal-starboard 3/4 glide across 4 LCT optical lasercom beams, Interceptor ISL relay & ablation reticle
     camStart: [1.56, 1.08, 1.54],
     camEnd: [0.92, 0.88, 2.02],
-    lookStart: [-0.04, 0.06, 0.14],
-    lookEnd: [-0.18, -0.02, 0.24],
+    lookStart: [0.08, 0.04, 0.28],
+    lookEnd: [0.16, -0.02, 0.42],
   },
   GROUND_PASS: {
     id: "GROUND_PASS",
@@ -108,7 +108,7 @@ export function smootherstep(t: number): number {
 
 export function createInitialTourState(
   active = false,
-  initialStop: TourStopId = "FLIGHT_DESK",
+  initialStop: TourStopId = "MEV_SERVICING",
 ): GuidedTourState {
   return {
     active,
@@ -129,7 +129,7 @@ export function getNextTourStop(stopId: TourStopId): TourStopId {
 
 export function startGuidedTour(
   state: GuidedTourState,
-  stopId: TourStopId = "FLIGHT_DESK",
+  stopId: TourStopId = "MEV_SERVICING",
 ): GuidedTourState {
   return {
     active: true,
@@ -148,7 +148,7 @@ export function stopGuidedTour(state: GuidedTourState): GuidedTourState {
 }
 
 export function toggleGuidedTour(state: GuidedTourState): GuidedTourState {
-  return state.active ? stopGuidedTour(state) : startGuidedTour(state, "FLIGHT_DESK");
+  return state.active ? stopGuidedTour(state) : startGuidedTour(state, "MEV_SERVICING");
 }
 
 export function selectTourStop(
@@ -203,7 +203,7 @@ export function stepGuidedTour(
   };
 }
 
-export function createInitialTourPose(stopId: TourStopId = "FLIGHT_DESK"): GuidedTourPose {
+export function createInitialTourPose(stopId: TourStopId = "MEV_SERVICING"): GuidedTourPose {
   const spec = GUIDED_TOUR_SPECS[stopId];
   return {
     stopId,

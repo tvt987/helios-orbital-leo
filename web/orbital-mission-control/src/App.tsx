@@ -78,7 +78,7 @@ export const App: React.FC = () => {
 
   // Wave 19 Opt-In Web Audio Mission Control Foley (muted by default!) & 4-Stop Guided Cinematic Tour
   const [tourActive, setTourActive] = useState<boolean>(false);
-  const [tourStopId, setTourStopId] = useState<TourStopId>("FLIGHT_DESK");
+  const [tourStopId, setTourStopId] = useState<TourStopId>("MEV_SERVICING");
   const [soundEnabled, setSoundEnabled] = useState<boolean>(false);
   const audioFoleyRef = useRef<OrbitalAudioFoleyEngine | null>(null);
 
@@ -220,7 +220,8 @@ export const App: React.FC = () => {
         setTourActive((prev) => {
           const next = !prev;
           if (next) {
-            setTourStopId("FLIGHT_DESK");
+            setTourStopId("MEV_SERVICING");
+            setActivityPhase("DOCKING_LOCK");
             audioFoleyRef.current?.triggerHandshakePing("tour");
           }
           return next;
@@ -455,7 +456,8 @@ export const App: React.FC = () => {
     setTourActive((prev) => {
       const next = !prev;
       if (next) {
-        setTourStopId("FLIGHT_DESK");
+        setTourStopId("MEV_SERVICING");
+        setActivityPhase("DOCKING_LOCK");
         audioFoleyRef.current?.triggerHandshakePing("tour");
       }
       return next;

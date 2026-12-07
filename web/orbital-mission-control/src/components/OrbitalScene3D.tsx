@@ -327,8 +327,8 @@ export const OrbitalScene3D: React.FC<OrbitalScene3DProps> = ({
 
   const tourSpec = getTourStopSpec(tourStopId);
   const tourStopLabel =
-    tourStopId === "FLIGHT_DESK"
-      ? t.tourStopFlightDesk
+    tourStopId === "MEV_SERVICING"
+      ? t.tourStopMevServicing
       : tourStopId === "WALKER_SHELL"
         ? t.tourStopWalkerShell
         : tourStopId === "OPTICAL_ISL"

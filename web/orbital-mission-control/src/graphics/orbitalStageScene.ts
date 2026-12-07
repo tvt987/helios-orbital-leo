@@ -364,6 +364,8 @@ export class OrbitalStageController {
   private readonly calloutAnchors: CalloutAnchor[] = [];
   private readonly debrisWorldPos = new THREE.Vector3();
   private readonly ellipsoidWorldPos = new THREE.Vector3();
+  private readonly heroInvQuat = new THREE.Quaternion();
+  private readonly debrisInHeroLocal = new THREE.Vector3();
 
   private lastShellKey = '';
   private lastRouteKey = '';
@@ -661,7 +663,7 @@ export class OrbitalStageController {
     this.heroHitboxMesh = hitboxMesh;
     this.scene.add(this.heroSatelliteGroup);
 
-    // 6b. Wave 18 Living World Actors Rig (Flight Director Console + Dragon Spacecraft + Optical Downlink + Burn Ring)
+    // 6b. Wave 21A Orbital Robotics Rig (MEV-3 Servicing Tug + Canadarm-3 + Kessler Debris-Interceptor + ISL Relay)
     this.livingActors = new LivingOrbitalActorsRig({
       kaptonMat,
       solarMat,
@@ -1731,17 +1733,6 @@ export class OrbitalStageController {
     this.heroSatelliteGroup.quaternion.copy(this.heroQuat);
     this.heroSatelliteGroup.scale.setScalar(this.heroVisualScale);
 
-    // Update Wave 18 Living World Actors Rig (Flight Director Console + Docking Dragon + Optical Downlink + Burn Ring)
-    this.livingActors.update(
-      this.choreographyPose,
-      elapsedSec,
-      this.heroAnchorPos,
-      this.heroQuat,
-      this.heroVisualScale,
-      isCloseCam,
-      st.burnExecuted,
-    );
-
     // Position 3D Foster-1992 Ellipsoid & approaching COSMOS-1408 debris relative to hero RTN frame
     // When burn executes, spacecraft rises radially (+basisY) and phases along-track away from ellipsoid!
     const nomPos = eciToSceneInto(targetSat.eciKm, c.altitudeKm, 0, this.scratchPosA);
@@ -1763,7 +1754,27 @@ export class OrbitalStageController {
     this.debrisHeroMesh.position.set(0.32 + debOsc, 0.04, 0.18 + debOsc * 0.6);
     this.debrisHeroMesh.rotation.x = elapsedSec * 1.1;
     this.debrisHeroMesh.rotation.y = elapsedSec * 0.85;
+    this.conjunctionGroup.updateMatrixWorld(true);
     this.debrisHeroMesh.getWorldPosition(this.debrisWorldPos);
+
+    // Transform live COSMOS-1408 debris position into Hero RTN local frame for exact laser ablation tracking
+    this.heroInvQuat.copy(this.heroQuat).invert();
+    this.debrisInHeroLocal
+      .subVectors(this.debrisWorldPos, this.heroAnchorPos)
+      .applyQuaternion(this.heroInvQuat)
+      .divideScalar(Math.max(0.01, this.heroVisualScale));
+
+    // Update Wave 21A Orbital Robotics Rig (MEV-3 Tug + Canadarm-3 + Cryo Lines + Debris-Interceptor + ISL Relay)
+    this.livingActors.update(
+      this.choreographyPose,
+      elapsedSec,
+      this.heroAnchorPos,
+      this.heroQuat,
+      this.heroVisualScale,
+      isCloseCam,
+      st.burnExecuted,
+      this.debrisInHeroLocal,
+    );
 
     // Subtle pulsing on Foster 3-sigma ellipsoid when RED alert is active
     const alertPulse =
@@ -1905,8 +1916,8 @@ export class OrbitalStageController {
     if (this.tourState.active) {
       const tp = this.tourPose;
       alignHeroUp = tp.isCloseCam;
-      if (tp.stopId === 'FLIGHT_DESK' || tp.stopId === 'OPTICAL_ISL') {
-        // Close-up RTN hero glide across Flight Director Mission Desk or Optical ISL Lasercom Turrets
+      if (tp.stopId === 'MEV_SERVICING' || tp.stopId === 'OPTICAL_ISL') {
+        // Close-up RTN hero glide across MEV-3 Robotic Servicing Arm or Optical ISL Lasercom Turrets
         this.camState.targetPos
           .copy(this.heroAnchorPos)
           .addScaledVector(this.basisX, tp.camX * zMul)
@@ -1959,7 +1970,7 @@ export class OrbitalStageController {
       }
     } else if (mode === 'RENDEZVOUS') {
       // Hero Cam #1: Dramatic 3/4 orbital close-to-mid framing of Gold-Kapton satellite + sculpted AESA
-      // fore-deck + Living World Flight Director console + Docking Dragon + Foster 3-sigma ellipsoid!
+      // fore-deck + MEV-3 Servicing Tug w/ Canadarm-3 + Debris-Interceptor Laser + Foster 3-sigma ellipsoid!
       const dist = 2.68 * zMul;
       const baseYaw = -0.78 + yaw + Math.sin(elapsedSec * 0.14) * 0.03;
       const basePitch = 0.25 + pitch;

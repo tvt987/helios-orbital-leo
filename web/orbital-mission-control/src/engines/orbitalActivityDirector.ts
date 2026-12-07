@@ -4,11 +4,11 @@ export type OrbitalActivityPhase =
   | "SOLAR_DEPLOY"
   | "DEBRIS_BURN";
 
-export type DirectorGestureMode =
-  | "SCAN"
-  | "CONFIRM_LOCK"
-  | "MONITOR_POWER"
-  | "SIGN_OFF";
+export type RoboticsChoreographyMode =
+  | "LIDAR_SCAN"
+  | "ARM_GRAPPLE"
+  | "SOLAR_ISL"
+  | "LASER_CAM";
 
 export interface OrbitalPhaseSpec {
   readonly id: OrbitalActivityPhase;
@@ -16,13 +16,17 @@ export interface OrbitalPhaseSpec {
   readonly stepCode: string;
   readonly durationSec: number;
   readonly dockingTarget: number;
+  readonly armGrappleTarget: number;
+  readonly cryoTransferTarget: number;
   readonly rcsBurstTarget: number;
   readonly captureRingTarget: number;
   readonly solarDeployTarget: number;
   readonly downlinkTarget: number;
+  readonly laserAblationTarget: number;
+  readonly interceptorEvadeTarget: number;
   readonly debrisBurnTarget: number;
   readonly orbitalLiftTarget: number;
-  readonly directorPose: DirectorGestureMode;
+  readonly roboticsMode: RoboticsChoreographyMode;
 }
 
 export const ORBITAL_ACTIVITY_PHASES: readonly OrbitalActivityPhase[] = [
@@ -38,14 +42,18 @@ export const ORBITAL_PHASE_SPECS: Readonly<Record<OrbitalActivityPhase, OrbitalP
     index: 0,
     stepCode: "01",
     durationSec: 8.5,
-    dockingTarget: 0.24,
-    rcsBurstTarget: 0.45,
-    captureRingTarget: 0.22,
-    solarDeployTarget: 0.14,
-    downlinkTarget: 0.48,
+    dockingTarget: 0.42,
+    armGrappleTarget: 0.52,
+    cryoTransferTarget: 0.0,
+    rcsBurstTarget: 0.48,
+    captureRingTarget: 0.34,
+    solarDeployTarget: 0.22,
+    downlinkTarget: 0.64,
+    laserAblationTarget: 0.56,
+    interceptorEvadeTarget: 0.0,
     debrisBurnTarget: 0.0,
     orbitalLiftTarget: 0.0,
-    directorPose: "SCAN",
+    roboticsMode: "LIDAR_SCAN",
   },
   DOCKING_LOCK: {
     id: "DOCKING_LOCK",
@@ -53,13 +61,17 @@ export const ORBITAL_PHASE_SPECS: Readonly<Record<OrbitalActivityPhase, OrbitalP
     stepCode: "02",
     durationSec: 8.5,
     dockingTarget: 1.0,
-    rcsBurstTarget: 0.95,
+    armGrappleTarget: 1.0,
+    cryoTransferTarget: 1.0,
+    rcsBurstTarget: 0.92,
     captureRingTarget: 1.0,
-    solarDeployTarget: 0.36,
-    downlinkTarget: 0.78,
+    solarDeployTarget: 0.44,
+    downlinkTarget: 0.84,
+    laserAblationTarget: 0.74,
+    interceptorEvadeTarget: 0.08,
     debrisBurnTarget: 0.0,
     orbitalLiftTarget: 0.0,
-    directorPose: "CONFIRM_LOCK",
+    roboticsMode: "ARM_GRAPPLE",
   },
   SOLAR_DEPLOY: {
     id: "SOLAR_DEPLOY",
@@ -67,27 +79,35 @@ export const ORBITAL_PHASE_SPECS: Readonly<Record<OrbitalActivityPhase, OrbitalP
     stepCode: "03",
     durationSec: 8.5,
     dockingTarget: 1.0,
-    rcsBurstTarget: 0.12,
-    captureRingTarget: 0.88,
+    armGrappleTarget: 1.0,
+    cryoTransferTarget: 0.82,
+    rcsBurstTarget: 0.16,
+    captureRingTarget: 0.92,
     solarDeployTarget: 1.0,
     downlinkTarget: 1.0,
+    laserAblationTarget: 0.86,
+    interceptorEvadeTarget: 0.15,
     debrisBurnTarget: 0.0,
     orbitalLiftTarget: 0.04,
-    directorPose: "MONITOR_POWER",
+    roboticsMode: "SOLAR_ISL",
   },
   DEBRIS_BURN: {
     id: "DEBRIS_BURN",
     index: 3,
     stepCode: "04",
     durationSec: 8.5,
-    dockingTarget: 1.0,
-    rcsBurstTarget: 0.55,
-    captureRingTarget: 0.72,
-    solarDeployTarget: 0.72,
-    downlinkTarget: 0.9,
+    dockingTarget: 0.36,
+    armGrappleTarget: 0.16,
+    cryoTransferTarget: 0.0,
+    rcsBurstTarget: 0.84,
+    captureRingTarget: 0.48,
+    solarDeployTarget: 0.64,
+    downlinkTarget: 0.92,
+    laserAblationTarget: 1.0,
+    interceptorEvadeTarget: 1.0,
     debrisBurnTarget: 1.0,
     orbitalLiftTarget: 0.2,
-    directorPose: "SIGN_OFF",
+    roboticsMode: "LASER_CAM",
   },
 };
 
@@ -102,18 +122,18 @@ export interface OrbitalChoreographyPose {
   phase: OrbitalActivityPhase;
   phaseProgress: number;
   dockingProgress: number;
+  armGrappleFactor: number;
+  cryoTransferStrength: number;
   rcsPulseStrength: number;
   captureRingGlow: number;
   solarDeployFactor: number;
   downlinkStrength: number;
+  laserAblationStrength: number;
+  interceptorEvadeFactor: number;
   debrisBurnStrength: number;
   orbitalLiftDelta: number;
-  directorHeadYaw: number;
-  directorHeadPitch: number;
-  directorLeftArmLift: number;
-  directorRightArmLift: number;
-  directorTorsoBreath: number;
-  consoleScanPhase: number;
+  armScanOscillation: number;
+  reticleSpinPhase: number;
 }
 
 export function createInitialDirectorState(
@@ -202,18 +222,18 @@ export function createInitialChoreographyPose(
     phase,
     phaseProgress: 0,
     dockingProgress: spec.dockingTarget,
+    armGrappleFactor: spec.armGrappleTarget,
+    cryoTransferStrength: spec.cryoTransferTarget,
     rcsPulseStrength: spec.rcsBurstTarget,
     captureRingGlow: spec.captureRingTarget,
     solarDeployFactor: spec.solarDeployTarget,
     downlinkStrength: spec.downlinkTarget,
+    laserAblationStrength: spec.laserAblationTarget,
+    interceptorEvadeFactor: spec.interceptorEvadeTarget,
     debrisBurnStrength: spec.debrisBurnTarget,
     orbitalLiftDelta: spec.orbitalLiftTarget,
-    directorHeadYaw: 0,
-    directorHeadPitch: 0,
-    directorLeftArmLift: 0.2,
-    directorRightArmLift: 0.25,
-    directorTorsoBreath: 0,
-    consoleScanPhase: 0,
+    armScanOscillation: 0,
+    reticleSpinPhase: 0,
   };
 }
 
@@ -224,7 +244,7 @@ function expDamp(current: number, target: number, speed: number, dt: number): nu
 
 /**
  * Mutates `out` in-place (zero per-frame heap allocations!) to compute the
- * smoothed Living World choreography pose for the 3D orbital actors.
+ * smoothed Living World orbital robotics choreography pose for MEV-3 & Interceptor actors.
  */
 export function evaluateChoreographyPoseInto(
   state: OrbitalDirectorState,
@@ -236,46 +256,38 @@ export function evaluateChoreographyPoseInto(
   const spec = ORBITAL_PHASE_SPECS[state.activePhase];
   const phaseProgress = Math.max(0, Math.min(1, state.phaseElapsedSec / spec.durationSec));
 
-  // Subtle living breathing and approach station-keeping hover during Orbit Watch
+  // Subtle station-keeping micro-hover during Rendezvous Scan
   const watchHoverOffset =
-    state.activePhase === "ORBIT_WATCH" ? Math.sin(elapsedSec * 0.95) * 0.07 : 0;
+    state.activePhase === "ORBIT_WATCH" ? Math.sin(elapsedSec * 0.95) * 0.055 : 0;
   const targetDocking = Math.max(0, Math.min(1, spec.dockingTarget + watchHoverOffset));
 
-  // Pulsing cold-gas RCS firings during approach and docking alignment
+  // Pulsing cold-gas RCS firings during rendezvous, grapple lock, and evasive CAM retreat
   const rcsMod =
     state.activePhase === "DOCKING_LOCK"
       ? 0.65 + 0.35 * Math.abs(Math.sin(elapsedSec * 5.8))
-      : state.activePhase === "ORBIT_WATCH"
-        ? 0.45 + 0.55 * Math.max(0, Math.sin(elapsedSec * 3.1))
-        : 0.45 + 0.55 * Math.abs(Math.sin(elapsedSec * 4.0));
+      : state.activePhase === "DEBRIS_BURN"
+        ? 0.72 + 0.28 * Math.abs(Math.sin(elapsedSec * 7.2))
+        : state.activePhase === "ORBIT_WATCH"
+          ? 0.45 + 0.55 * Math.max(0, Math.sin(elapsedSec * 3.1))
+          : 0.42 + 0.58 * Math.abs(Math.sin(elapsedSec * 3.6));
   const targetRcs = spec.rcsBurstTarget * rcsMod;
 
-  // Expressive Flight Director kinematics per phase
-  let targetHeadYaw = Math.sin(elapsedSec * 0.72) * 0.14;
-  let targetHeadPitch = -0.05 + Math.sin(elapsedSec * 0.55) * 0.04;
-  let targetLeftArm = 0.26 + Math.sin(elapsedSec * 1.9) * 0.08;
-  let targetRightArm = 0.28 + Math.cos(elapsedSec * 2.1) * 0.08;
-
-  if (spec.directorPose === "CONFIRM_LOCK") {
-    targetHeadYaw = 0.18 + Math.sin(elapsedSec * 1.6) * 0.05;
-    targetHeadPitch = -0.02 + Math.sin(elapsedSec * 3.4) * 0.06;
-    targetLeftArm = 0.32 + Math.sin(elapsedSec * 2.2) * 0.05;
-    targetRightArm = 0.72 + Math.sin(elapsedSec * 2.4) * 0.07;
-  } else if (spec.directorPose === "MONITOR_POWER") {
-    targetHeadYaw = 0.08 + Math.sin(elapsedSec * 1.1) * 0.16;
-    targetHeadPitch = 0.03 + Math.sin(elapsedSec * 0.9) * 0.04;
-    targetLeftArm = 0.52 + Math.sin(elapsedSec * 2.8) * 0.1;
-    targetRightArm = 0.54 + Math.cos(elapsedSec * 2.6) * 0.1;
-  } else if (spec.directorPose === "SIGN_OFF") {
-    targetHeadYaw = -0.06 + Math.sin(elapsedSec * 1.2) * 0.07;
-    targetHeadPitch = 0.05 + Math.sin(elapsedSec * 2.5) * 0.05;
-    targetLeftArm = 0.28 + Math.sin(elapsedSec * 1.4) * 0.04;
-    targetRightArm = 0.92 + Math.sin(elapsedSec * 2.0) * 0.06;
-  }
+  // Pulsing laser ablation intensity on Cosmos-1408 debris cone
+  const ablationMod =
+    state.activePhase === "DEBRIS_BURN"
+      ? 0.88 + 0.12 * Math.sin(elapsedSec * 11.0)
+      : 0.82 + 0.18 * Math.sin(elapsedSec * 4.5);
+  const targetAblation = Math.min(1.0, spec.laserAblationTarget * ablationMod);
 
   out.phase = state.activePhase;
   out.phaseProgress = phaseProgress;
-  out.dockingProgress = dt > 0 ? expDamp(out.dockingProgress, targetDocking, 7.6, dt) : targetDocking;
+  out.dockingProgress = dt > 0 ? expDamp(out.dockingProgress, targetDocking, 7.4, dt) : targetDocking;
+  out.armGrappleFactor =
+    dt > 0 ? expDamp(out.armGrappleFactor, spec.armGrappleTarget, 7.0, dt) : spec.armGrappleTarget;
+  out.cryoTransferStrength =
+    dt > 0
+      ? expDamp(out.cryoTransferStrength, spec.cryoTransferTarget, 7.6, dt)
+      : spec.cryoTransferTarget;
   out.rcsPulseStrength = dt > 0 ? expDamp(out.rcsPulseStrength, targetRcs, 9.0, dt) : targetRcs;
   out.captureRingGlow =
     dt > 0 ? expDamp(out.captureRingGlow, spec.captureRingTarget, 8.5, dt) : spec.captureRingTarget;
@@ -285,21 +297,19 @@ export function evaluateChoreographyPoseInto(
       : spec.solarDeployTarget;
   out.downlinkStrength =
     dt > 0 ? expDamp(out.downlinkStrength, spec.downlinkTarget, 7.8, dt) : spec.downlinkTarget;
+  out.laserAblationStrength =
+    dt > 0 ? expDamp(out.laserAblationStrength, targetAblation, 8.2, dt) : targetAblation;
+  out.interceptorEvadeFactor =
+    dt > 0
+      ? expDamp(out.interceptorEvadeFactor, spec.interceptorEvadeTarget, 6.4, dt)
+      : spec.interceptorEvadeTarget;
   out.debrisBurnStrength =
     dt > 0 ? expDamp(out.debrisBurnStrength, spec.debrisBurnTarget, 7.6, dt) : spec.debrisBurnTarget;
   out.orbitalLiftDelta =
     dt > 0 ? expDamp(out.orbitalLiftDelta, spec.orbitalLiftTarget, 6.2, dt) : spec.orbitalLiftTarget;
 
-  out.directorHeadYaw =
-    dt > 0 ? expDamp(out.directorHeadYaw, targetHeadYaw, 7.0, dt) : targetHeadYaw;
-  out.directorHeadPitch =
-    dt > 0 ? expDamp(out.directorHeadPitch, targetHeadPitch, 7.0, dt) : targetHeadPitch;
-  out.directorLeftArmLift =
-    dt > 0 ? expDamp(out.directorLeftArmLift, targetLeftArm, 7.4, dt) : targetLeftArm;
-  out.directorRightArmLift =
-    dt > 0 ? expDamp(out.directorRightArmLift, targetRightArm, 7.4, dt) : targetRightArm;
-  out.directorTorsoBreath = Math.sin(elapsedSec * 1.85);
-  out.consoleScanPhase = (elapsedSec * 0.42) % 1.0;
+  out.armScanOscillation = Math.sin(elapsedSec * 1.45);
+  out.reticleSpinPhase = (elapsedSec * 0.45) % 1.0;
 
   return out;
 }

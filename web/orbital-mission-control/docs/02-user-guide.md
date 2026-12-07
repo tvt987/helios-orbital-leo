@@ -1,6 +1,6 @@
 # 02. Hướng Dẫn Sử Dụng / Interactive User Guide — HELIOS-ORBITAL-LEO
 
-> Tài liệu hướng dẫn thao tác từng bước trên giao diện **Cryo-Space FDS Mission Control**, bao gồm điều khiển sân khấu 3D, biên đạo 4 pha **Living World** (Mission Control Flight Director, Dragon Spacecraft Docking Lock, Solar Deploy, Debris Burn), phòng thí nghiệm **Foster Pc B-Plane CAM**, định tuyến **Optical ISL** và xuất hồ sơ kiểm toán.
+> Tài liệu hướng dẫn thao tác từng bước trên giao diện **Cryo-Space FDS Mission Control**, bao gồm điều khiển sân khấu 3D, biên đạo 4 pha **Orbital Robotics** (Tàu bảo dưỡng MEV-3 cánh tay Canadarm-3, bơm nhiên liệu lạnh, vệ tinh đánh chặn mảnh vỡ Kessler bằng laser & 1550 nm Optical ISL), phòng thí nghiệm **Foster Pc B-Plane CAM**, định tuyến **Optical ISL** và xuất hồ sơ kiểm toán.
 
 ---
 
@@ -29,7 +29,7 @@ Thanh đầu trang Cryo-Space (`<= 52 px`) hiển thị trạng thái quỹ đ�
 
 | Phím / Nút | Chế độ (Mode) | Góc nhìn & Mục đích sử dụng (VI / EN) |
 | :--- | :--- | :--- |
-| `1` / **Rendezvous Hero** | `RENDEZVOUS` | Góc cận cảnh Hero: hiển thị Đạo diễn Chuyến bay + bàn holographic ở tiền cảnh trái, vệ tinh trung tâm bọc Gold-MLI, tàu Dragon đang tiếp cận/ghép nối và chùm laser quang học. |
+| `1` / **Rendezvous Hero** | `RENDEZVOUS` | Góc cận cảnh Hero: hiển thị vệ tinh trung tâm bọc Gold-MLI, tàu bảo dưỡng tự hành MEV-3 cùng cánh tay robot Canadarm-3 và ống bơm nhiên liệu lạnh ở tiền cảnh trái, vệ tinh đánh chặn mảnh vỡ phóng tia laser bám mục tiêu `COSMOS-1408` ở cánh phải. |
 | `2` / **72/6/1 Orbit** | `SHELL` | Toàn cảnh chòm sao Walker-Delta `53 deg: 72/6/1`, lưới liên kết Optical ISL và đường đi Dijkstra phát sáng giữa hai trạm mặt đất. Cho phép **nhấp chuột vào bất kỳ vệ tinh nào để cắt nút ISL**. |
 | `3` / **B-Plane View** | `BPLANE` | Phóng thẳng vào khối ellipsoid `3-sigma` va chạm mảnh vỡ quanh vệ tinh mục tiêu. Nhấp trực tiếp vào khối ellipsoid để kích hoạt đốt tránh va chạm Hohmann CAM. |
 | `4` / **Polar Aurora** | `AURORA` | Nhìn xuống vùng cực Trái Đất để quan sát dải cực quang điện từ xanh lục - tím - đỏ thẫm giãn nở theo chỉ số bão từ `Kp`. |
@@ -46,22 +46,22 @@ Thanh đầu trang Cryo-Space (`<= 52 px`) hiển thị trạng thái quỹ đ�
 
 ---
 
-## 3. Điều Phối 4 Pha Living World / Mission Sequence Director Walkthrough
+## 3. Điều Phối 4 Pha Robot Quỹ Đạo / Mission Sequence Robotics Walkthrough
 
 Ngay bên dưới khung 3D là thanh **MISSION SEQUENCE** (`data-testid="seq-phase-*"`) điều khiển bộ máy trạng thái biên đạo (`orbitalActivityDirector.ts`). Ở chế độ **`Auto-Cycle`** (mặc định bật), hệ thống tự động tuần hoàn qua 4 pha, mỗi pha kéo dài `8.5 giây`, hoặc bạn có thể nhấp trực tiếp vào từng bước để khóa và quan sát chi tiết:
 
-1. **`01 Orbit Watch` (`ORBIT_WATCH`)**:
-   - **Đạo diễn Chuyến bay (Flight Director)**: Tư thế `SCAN` — quét màn hình holographic `512x256` và theo dõi quả địa cầu xoay trước bàn điều khiển.
-   - **Tàu Dragon**: Treo giữ vị trí trên hành lang tiếp cận (`dockingTarget = 0.24`), 4 vòi đẩy khí lạnh RCS màu xanh lam nhấp nháy giữ ổn định tư thế, 4 vòng dẫn đường rendezvous phát sáng xanh dương.
-2. **`02 Docking Lock` (`DOCKING_LOCK`)**:
-   - **Tàu Dragon**: Trượt mượt theo cung tiếp cận (smoothstep) và ghép khít vòng nối mũi titan vào vòng khóa cổng trước của trạm quỹ đạo (`dockingTarget = 1.0`, `rcsBurstTarget = 0.95`).
-   - **Capture Lock Ring**: Chuyển sắc mạnh sang xanh ngọc lục bảo (`captureRingTarget = 1.0`) xác nhận khóa cứng; các vòng dẫn đường tự động mờ tắt; Đạo diễn nâng tay phải xác nhận (`CONFIRM_LOCK`).
-3. **`03 Solar Deploy` (`SOLAR_DEPLOY`)**:
-   - **Cánh pin mặt trời Accordion**: Hai bộ cánh pin vàng/sapphire hai bên khoang dịch vụ tàu Dragon bung mở hoàn toàn từ trạng thái xếp gọn (`solarDeployTarget = 1.0`).
-   - **Optical Downlink Beam**: Chùm tia laser `1550 nm` giữa cổng quang vệ tinh và anten bàn điều khiển đạt cường độ cực đại (`downlinkTarget = 1.0`) với 5 gói photon tăng tốc truyền dữ liệu; Đạo diễn chuyển sang tư thế giám sát nguồn (`MONITOR_POWER`).
-4. **`04 Debris Burn` (`DEBRIS_BURN`)**:
-   - **Amber Delta-V Halo**: Vòng tròn cơ động màu hổ phách và 6 mũi tên vector Delta-V bùng sáng quanh cụm đẩy phía sau (`debrisBurnTarget = 1.0`), nâng quỹ đạo an toàn (`orbitalLiftTarget = 0.20`).
-   - **Cảnh báo liên kết & Chỉ huy**: Tia laser downlink chuyển sang dải hổ phách ưu tiên cao; Đạo diễn giơ tay phải ra hiệu hoàn tất lệnh đốt (`SIGN_OFF`).
+1. **`01 Rendezvous Scan` (`ORBIT_WATCH`)**:
+   - **Tàu bảo dưỡng tự hành MEV-3 & Canadarm-3**: Treo giữ vị trí tiếp cận (`dockingTarget = 0.42`) với 4 vòi đẩy khí lạnh RCS màu xanh lam nhấp nháy; cánh tay robot Canadarm-3 vươn vào vị trí quét kiểm tra và chiếu tia LIDAR xanh lục lam lên vòng khóa cổng mũi của vệ tinh chủ.
+   - **Vệ tinh đánh chặn mảnh vỡ Kessler**: Giữ vị trí cánh phải, duy trì liên kết laser quang học ISL `1550 nm` với vệ tinh chủ và chiếu tia laser bám mục tiêu ngọc lục bảo kèm vòng tâm ngắm 3D lên mảnh vỡ `COSMOS-1408`.
+2. **`02 Arm Grapple` (`DOCKING_LOCK`)**:
+   - **Tàu MEV-3 & Canadarm-3**: Lướt mượt vào vị trí bảo dưỡng sát cận (`dockingTarget = 1.0`, `armGrappleTarget = 1.0`); ngàm 3 chấu titan (LEE) của cánh tay robot kẹp chặt vòng khóa Capture Lock Ring phát sáng xanh ngọc lục bảo (`captureRingTarget = 1.0`).
+   - **Đường ống nhiên liệu lạnh Cryogenic**: Hai tuyến ống phát sáng lục lam uốn cong nối từ cặp bình cầu MEV-3 sang cổ ghép nối vệ tinh chủ và bơm liên tục các xung nhiên liệu (`cryoTransferTarget = 1.0`).
+3. **`03 Array & ISL` (`SOLAR_DEPLOY`)**:
+   - **Cánh pin mặt trời Accordion trên MEV-3**: Hai bộ cánh pin vàng/sapphire gập kiểu accordion bung mở toàn phần (`solarDeployTarget = 1.0`) trong khi vẫn duy trì khóa ngàm bảo dưỡng và bơm bổ sung nhiên liệu.
+   - **Liên kết Laser ISL 1550 nm**: Chùm tia laser quang học nối giữa tháp LCT vệ tinh chủ và vệ tinh đánh chặn đạt lưu lượng photon cực đại (`downlinkTarget = 1.0`).
+4. **`04 Laser & CAM` (`DEBRIS_BURN`)**:
+   - **Vệ tinh đánh chặn mảnh vỡ Kessler**: Tăng công suất tia laser đánh chặn sang sắc hổ phách cực đại (`ablation 100%`) đốt lệch quỹ đạo mảnh vỡ `COSMOS-1408`, đồng thời kích hoạt động cơ RCS nghiêng cánh né tránh (`evade 100%`) nhường đường cho vệ tinh chủ.
+   - **Tàu MEV-3 & Vệ tinh chủ Hohmann CAM**: MEV-3 thu gọn cánh tay Canadarm-3 và lùi về khoảng cách an toàn; vòng hào quang Delta-V màu hổ phách cùng 6 mũi tên vector cơ động bùng sáng quanh cụm đẩy ion Krypton (`debrisBurnTarget = 1.0`), nâng quỹ đạo an toàn (`orbitalLiftTarget = 0.20`).
 
 ---
 

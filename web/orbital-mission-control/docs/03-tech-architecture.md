@@ -77,7 +77,7 @@
   3. `KryptonIonPlumeGLSL`: Luồng plasma động cơ ion Hall-effect Krypton có sóng xung kích Mach shock diamonds và điều chế lực đẩy.
   4. `PhotonicIslFilamentGLSL`: Tia laser quang 1550 nm lõi Gaussian + vầng tán xạ additive suy giảm theo khoảng cách.
 - **Procedural PBR Foundry (`aerospacePbr.ts`, `proceduralPbrFoundry.ts`, `proceduralPmrem.ts`)**: Sinh hoàn toàn bằng toán học các map albedo/roughness/normal (`DataTexture`) cho lá vàng Gold Kapton MLI (nhiễu Worley tạo nếp gấp nhiệt), pin quang điện mặt trời, titan phay xước, carbon rèn và môi trường phản chiếu `ObsidianLabPMREM`, khóa cứng biên độ Sobel `normalStrength <= 0.65`.
-- **Living World Choreography (`orbitalActivityDirector.ts` + `livingOrbitalActors.ts`)**: Dùng hàm `evaluateChoreographyPoseInto` ghi trực tiếp vào đối tượng `pose` cấp phát sẵn và scratch vectors trong `LivingOrbitalActorsRig` — **0 cấp phát bộ nhớ heap mỗi khung hình**, giải phóng triệt để toàn bộ geometry/material/CanvasTexture trong `dispose()`.
+- **Orbital Robotics Choreography (`orbitalActivityDirector.ts` + `livingOrbitalActors.ts`)**: Dùng hàm `evaluateChoreographyPoseInto` ghi trực tiếp vào đối tượng `pose` cấp phát sẵn và scratch vectors trong `LivingOrbitalActorsRig` (giải 2-link IK cho cánh tay robot Canadarm-3 trên tàu MEV-3 và bám mục tiêu laser trên vệ tinh đánh chặn) — **0 cấp phát bộ nhớ heap mỗi khung hình**, giải phóng triệt để toàn bộ geometry/material trong `dispose()`.
 
 ---
 

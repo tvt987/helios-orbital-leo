@@ -14,7 +14,7 @@ import {
   toggleAutoCycle,
 } from "./orbitalActivityDirector";
 
-describe("Wave 18 Orbital Living World Activity Director", () => {
+describe("Wave 21A Orbital Robotics Living World Activity Director", () => {
   it("initializes cleanly in ORBIT_WATCH with auto-cycle active and valid 4-phase catalog", () => {
     const state = createInitialDirectorState();
     expect(state.activePhase).toBe("ORBIT_WATCH");
@@ -95,7 +95,7 @@ describe("Wave 18 Orbital Living World Activity Director", () => {
     expect(nextRes.state.activePhase).toBe("SOLAR_DEPLOY");
   });
 
-  it("converges Living World choreography poses accurately across all 4 mission phases in place", () => {
+  it("converges MEV-3 robotic grapple arm, cryo transfer, solar deploy, and interceptor ablation poses in place", () => {
     const pose = createInitialChoreographyPose("ORBIT_WATCH");
 
     let state = createInitialDirectorState("ORBIT_WATCH", false);
@@ -103,15 +103,21 @@ describe("Wave 18 Orbital Living World Activity Director", () => {
       const ref = evaluateChoreographyPoseInto(state, i * 0.05, 0.05, pose);
       expect(ref).toBe(pose);
     }
-    expect(pose.dockingProgress).toBeLessThan(0.4);
-    expect(pose.solarDeployFactor).toBeLessThan(0.25);
+    expect(pose.dockingProgress).toBeGreaterThan(0.3);
+    expect(pose.dockingProgress).toBeLessThan(0.55);
+    expect(pose.armGrappleFactor).toBeGreaterThan(0.45);
+    expect(pose.armGrappleFactor).toBeLessThan(0.6);
+    expect(pose.cryoTransferStrength).toBeCloseTo(0, 3);
     expect(pose.debrisBurnStrength).toBeCloseTo(0, 3);
+    expect(pose.interceptorEvadeFactor).toBeCloseTo(0, 3);
 
     state = selectActivityPhase(state, "DOCKING_LOCK");
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 80; i++) {
       evaluateChoreographyPoseInto(state, i * 0.05, 0.05, pose);
     }
     expect(pose.dockingProgress).toBeGreaterThan(0.98);
+    expect(pose.armGrappleFactor).toBeGreaterThan(0.98);
+    expect(pose.cryoTransferStrength).toBeGreaterThan(0.98);
     expect(pose.captureRingGlow).toBeGreaterThan(0.98);
     expect(pose.rcsPulseStrength).toBeGreaterThan(0.5);
 
@@ -120,6 +126,7 @@ describe("Wave 18 Orbital Living World Activity Director", () => {
       evaluateChoreographyPoseInto(state, i * 0.05, 0.05, pose);
     }
     expect(pose.dockingProgress).toBeGreaterThan(0.99);
+    expect(pose.armGrappleFactor).toBeGreaterThan(0.99);
     expect(pose.solarDeployFactor).toBeGreaterThan(0.98);
     expect(pose.downlinkStrength).toBeGreaterThan(0.98);
 
@@ -128,11 +135,14 @@ describe("Wave 18 Orbital Living World Activity Director", () => {
       evaluateChoreographyPoseInto(state, i * 0.05, 0.05, pose);
     }
     expect(pose.debrisBurnStrength).toBeGreaterThan(0.98);
+    expect(pose.laserAblationStrength).toBeGreaterThan(0.8);
+    expect(pose.interceptorEvadeFactor).toBeGreaterThan(0.98);
+    expect(pose.armGrappleFactor).toBeLessThan(0.25);
+    expect(pose.cryoTransferStrength).toBeLessThan(0.05);
     expect(pose.orbitalLiftDelta).toBeGreaterThan(0.18);
-    expect(pose.directorRightArmLift).toBeGreaterThan(0.8);
   });
 
-  it("enforces Wave 18 zero-PointLight, back-tilted hair, disposal, and zero-emoji invariants", () => {
+  it("enforces Wave 21A context-authentic non-human robotics, zero-PointLight, disposal, and zero-emoji invariants", () => {
     const actorsSrc = readFileSync(
       resolve(process.cwd(), "src/graphics/livingOrbitalActors.ts"),
       "utf-8",
@@ -145,17 +155,27 @@ describe("Wave 18 Orbital Living World Activity Director", () => {
       resolve(process.cwd(), "src/components/OrbitalScene3D.tsx"),
       "utf-8",
     );
+    const i18nSrc = readFileSync(resolve(process.cwd(), "src/i18n.ts"), "utf-8");
 
     expect(actorsSrc).not.toMatch(/new\s+(?:THREE\.)?PointLight\b/);
     expect(stageSrc).not.toMatch(/new\s+(?:THREE\.)?PointLight\b/);
-    expect(actorsSrc).toContain("Math.PI * 0.48");
-    expect(actorsSrc).toContain("hairCrown.rotation.x = -0.62");
+
+    // Non-human robotics actors verified; ZERO astronaut / human figure / floating desk geometry
+    expect(actorsSrc).toContain("buildMevServicingTug");
+    expect(actorsSrc).toContain("buildCanadarmGrappleArm");
+    expect(actorsSrc).toContain("buildCryogenicTransferLines");
+    expect(actorsSrc).toContain("buildDebrisInterceptorMicroSat");
+    expect(actorsSrc).toContain("buildAblationLaserBeam");
+    expect(actorsSrc).toContain("buildDebrisTrackingReticle");
+    expect(actorsSrc).not.toMatch(/hairCrown|directorHead|directorTorso|scleraMat|smileLipMat|deskGlassMat|astronaut/i);
+    expect(i18nSrc).not.toMatch(/Flight Desk|Bàn Chỉ Huy|DIRECTOR TRACKING|CHỈ HUY GIÁM SÁT|astronaut/i);
+
     expect(actorsSrc).toContain("public dispose(): void");
-    expect(actorsSrc).toContain("this.consoleHudTexture.dispose()");
     expect(stageSrc).toContain("this.livingActors.dispose()");
 
     const emojiRe = /[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u;
     expect(emojiRe.test(actorsSrc)).toBe(false);
     expect(emojiRe.test(sceneCompSrc)).toBe(false);
+    expect(emojiRe.test(i18nSrc)).toBe(false);
   });
 });
